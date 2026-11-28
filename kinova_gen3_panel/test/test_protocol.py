@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from kinova_gen3_panel.protocol import check, parse
+from kinova_gen3_panel.protocol import check, collision_model, parse
 
 VALID = [
     {"t": "jog", "target": "joint", "axis": 0, "dir": 1, "frame": "mount"},
@@ -168,3 +168,56 @@ def test_estop_fallback_needs_top_level_t():
     big = "9" * 5000
     assert parse('{"x":{"t":"estop"},"n":' + big + "}") is None
     assert parse('{"t":"estopx","n":' + big + "}") is None
+
+
+CM = {
+    "version": 1,
+    "frame": "arm_mount",
+    "world_name": "bench",
+    "sphere_buffer": 0.005,
+    "spheres": [{"link": "arm_link_1", "center": [0, 0, 0.1], "radius": 0.05}],
+    "world": [
+        {
+            "name": "table",
+            "layer": "static",
+            "type": "cuboid",
+            "dims": [1, 0.5, 0.02],
+            "pose": [0.5, 0, -0.01, 1, 0, 0, 0],
+        }
+    ],
+}
+
+
+def test_collision_model_valid():
+    m, why = collision_model(json.dumps(CM))
+    assert why == "" and m == CM
+
+
+def test_collision_model_empty_lists():
+    m, _ = collision_model(json.dumps({**CM, "spheres": [], "world": []}))
+    assert m["spheres"] == [] and m["world"] == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json",
+        "[]",
+        json.dumps({**CM, "version": 2}),
+        json.dumps({**CM, "spheres": "x"}),
+        json.dumps({**CM, "spheres": [{"link": "a", "center": [0, 0], "radius": 1}]}),
+        json.dumps({**CM, "spheres": [{"link": 3, "center": [0, 0, 0], "radius": 1}]}),
+        json.dumps(
+            {**CM, "spheres": [{"link": "a", "center": [0, 0, 0], "radius": -1}]}
+        ),
+        json.dumps({**CM, "world": [{**CM["world"][0], "pose": [0, 0, 0]}]}),
+        json.dumps({**CM, "world": [{**CM["world"][0], "dims": [1, "x", 1]}]}),
+        json.dumps({**CM, "world": None}),
+        json.dumps({**CM, "frame": 7}),
+        '{"version":1,"frame":"arm_mount","spheres":[{"link":"a","center":[NaN,0,0],'
+        '"radius":1}],"world":[]}',
+    ],
+)
+def test_collision_model_bad_is_none(text):
+    m, why = collision_model(text)
+    assert m is None and why

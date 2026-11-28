@@ -155,3 +155,72 @@ def check(text: str) -> Tuple[Optional[dict], str]:
 
 def parse(text: str) -> Optional[dict]:
     return check(text)[0]
+
+
+# ---------------------------------------------------------------- cuRobo -> node
+
+
+def _str(m, k):
+    v = m.get(k)
+    if not isinstance(v, str):
+        raise _Bad(f"{k} must be a string")
+    return v
+
+
+def _list(m, k):
+    v = m.get(k)
+    if not isinstance(v, list):
+        raise _Bad(f"{k} must be a list")
+    return v
+
+
+def _obj(v, k):
+    if not isinstance(v, dict):
+        raise _Bad(f"{k} entries must be objects")
+    return v
+
+
+def collision_model(text: str) -> Tuple[Optional[dict], str]:
+    """cuRobo's ~/collision_model JSON, checked so the page can draw it, or None."""
+    try:
+        m = json.loads(text, parse_constant=_reject_constant)
+        if not isinstance(m, dict):
+            raise _Bad("not a JSON object")
+        if m.get("version") != 1:
+            raise _Bad("version must be 1")
+        out = {
+            "version": 1,
+            "frame": _str(m, "frame"),
+            "world_name": m.get("world_name", ""),
+            "sphere_buffer": m.get("sphere_buffer", 0.0),
+            "spheres": [],
+            "world": [],
+        }
+        if not isinstance(out["world_name"], str):
+            raise _Bad("world_name must be a string")
+        out["sphere_buffer"] = _num(out, "sphere_buffer", -math.inf, math.inf)
+        for s in _list(m, "spheres"):
+            s = _obj(s, "spheres")
+            out["spheres"].append(
+                {
+                    "link": _str(s, "link"),
+                    "center": _vec(s.get("center"), 3, "center"),
+                    "radius": _num(s, "radius", 0.0, math.inf),
+                }
+            )
+        for w in _list(m, "world"):
+            w = _obj(w, "world")
+            out["world"].append(
+                {
+                    "name": _str(w, "name"),
+                    "layer": w.get("layer", ""),
+                    "type": _str(w, "type"),
+                    "dims": _vec(w.get("dims"), 3, "dims"),
+                    "pose": _vec(w.get("pose"), 7, "pose"),
+                }
+            )
+    except _Bad as e:
+        return None, str(e)
+    except (ValueError, RecursionError, OverflowError):
+        return None, "not JSON"
+    return out, ""

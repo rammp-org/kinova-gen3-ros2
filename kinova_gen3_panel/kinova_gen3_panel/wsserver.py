@@ -25,6 +25,16 @@ _TYPES = {
 }
 
 
+def _same_origin(headers: dict) -> bool:
+    """A browser sends Origin: refuse another site's page (it could drive the arm
+    from any tab on the operator's machine). No Origin is not a browser: allowed."""
+    origin = headers.get("origin")
+    if origin is None:
+        return True
+    host = headers.get("host", "").lower()
+    return bool(host) and urlsplit(origin.lower()).netloc == host
+
+
 class ProtocolError(Exception):
     def __init__(self, code: int, msg: str = ""):
         super().__init__(msg or str(code))
@@ -182,6 +192,12 @@ class PanelServer:
             and headers.get("upgrade", "").lower() == "websocket"
             and "sec-websocket-key" in headers
         ):
+            if not _same_origin(headers):
+                log.warning(
+                    "refused a cross-origin WebSocket from %s", headers["origin"]
+                )
+                await self._refuse(writer)
+                return
             await self._serve_ws(reader, writer, headers["sec-websocket-key"])
         else:
             await self._serve_static(writer, method, path)
@@ -211,6 +227,19 @@ class PanelServer:
         ).encode()
         try:
             writer.write(head + (b"" if method == "HEAD" else body))
+            await writer.drain()
+        except ConnectionError:
+            pass
+        finally:
+            writer.close()
+
+    async def _refuse(self, writer) -> None:
+        body = b"cross-origin WebSocket refused"
+        try:
+            writer.write(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n"
+                b"Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body)
+            )
             await writer.drain()
         except ConnectionError:
             pass

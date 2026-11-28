@@ -297,3 +297,41 @@ def test_symlinked_static_files_served(tmp_path):
                 assert (await http_get(port, bad))[0] == 404, bad
 
     run(main())
+
+
+async def ws_upgrade(port, headers):
+    r, w = await asyncio.open_connection("127.0.0.1", port)
+    w.write(
+        (
+            "GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\n" + headers + "\r\n"
+        ).encode()
+    )
+    head = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 2.0)
+    w.close()
+    return int(head.split()[1])
+
+
+def test_ws_origin_check(tmp_path):
+    async def main():
+        async with running(tmp_path) as (port, events):
+            host = f"Host: 10.0.0.5:{port}\r\n"
+            same = f"Origin: http://10.0.0.5:{port}\r\n"
+            assert await ws_upgrade(port, host + same) == 101
+            assert await ws_upgrade(port, host.upper() + same) == 101
+            assert await ws_upgrade(port, host) == 101  # no Origin: not a browser
+            for origin in (
+                "http://evil.example",
+                f"http://10.0.0.5:{port + 1}",
+                f"http://evil.example:{port}",
+                "null",
+            ):
+                code = await ws_upgrade(port, host + f"Origin: {origin}\r\n")
+                assert code == 403, origin
+            # an Origin with no Host to compare against is refused too
+            assert await ws_upgrade(port, same) == 403
+            await asyncio.sleep(0.05)
+            assert sum(1 for e in events if e[0] == "connect") == 3
+
+    run(main())

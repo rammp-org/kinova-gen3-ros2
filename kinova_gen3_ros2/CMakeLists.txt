@@ -113,6 +113,14 @@ target_include_directories(speed_scale_param PUBLIC
 ament_target_dependencies(speed_scale_param rclcpp diagnostic_msgs diagnostic_updater)
 target_link_libraries(speed_scale_param kinova_lowlevel::kinova_lowlevel)
 
+# Held-object stabilization, ROS-free: the law (pure) and the state machine that
+# takes and gives up the arm (core ports only). The ROS face is
+# stabilization_server.
+add_library(stabilizer src/stabilizer_law.cpp)
+target_include_directories(stabilizer PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_link_libraries(stabilizer kinova_lowlevel::kinova_lowlevel)
+
 add_executable(kinova_gen3_node src/bringup_node.cpp)
 ament_target_dependencies(kinova_gen3_node rclcpp rclcpp_action rammp_arm_interfaces geometry_msgs)
 target_link_libraries(kinova_gen3_node
@@ -221,6 +229,9 @@ if(BUILD_TESTING)
     planned_move_servers goal_router curobo_plan_client message_mapping)
   ament_target_dependencies(goto_many_integration_test
     rclcpp rclcpp_action rammp_arm_interfaces rammp_curobo_interfaces geometry_msgs)
+  ament_add_gtest(stabilizer_law_test test/stabilizer_law_test.cpp)
+  target_link_libraries(stabilizer_law_test stabilizer)
+
   ament_add_gtest(robot_description_test test/robot_description_test.cpp)
   target_link_libraries(robot_description_test robot_description)
   ament_target_dependencies(robot_description_test rclcpp std_msgs)

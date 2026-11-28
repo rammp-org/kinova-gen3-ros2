@@ -6,6 +6,7 @@ default False, on every message), or None. check(text) also says why not.
 
 import json
 import math
+import re
 from typing import Optional, Tuple
 
 from .modes import MODES
@@ -117,12 +118,17 @@ _FIELDS = {
 TYPES = tuple(_FIELDS)
 
 
+# A top-level "t":"estop" as the object's first key, for text json.loads refuses
+# (e.g. an int past Python's digit limit).
+_ESTOP_TEXT = re.compile(r'^\s*\{\s*"t"\s*:\s*"estop"\s*[,}]')
+
+
 def _is_estop(text: str) -> bool:
     """An e-stop press is honoured whatever else the message carries."""
     try:
         m = json.loads(text)
     except (ValueError, RecursionError, OverflowError):
-        return False
+        return bool(_ESTOP_TEXT.match(text))
     return isinstance(m, dict) and m.get("t") == "estop"
 
 

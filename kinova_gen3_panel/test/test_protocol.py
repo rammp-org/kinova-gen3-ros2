@@ -155,7 +155,16 @@ def test_huge_number_is_none():
         '{"t":"estop","force":"yes"}',
         '{"t":"estop","x":NaN,"force":1}',
         '{"t":"estop","n":' + "9" * 400 + "}",
+        # past Python's 4300-digit int limit: json.loads itself raises
+        '{"t":"estop","n":' + "9" * 5000 + "}",
+        ' { "t" : "estop" , "n":' + "9" * 5000 + "}",
     ],
 )
 def test_estop_is_maximally_lenient(text):
     assert parse(text) == {"t": "estop", "force": False}
+
+
+def test_estop_fallback_needs_top_level_t():
+    big = "9" * 5000
+    assert parse('{"x":{"t":"estop"},"n":' + big + "}") is None
+    assert parse('{"t":"estopx","n":' + big + "}") is None

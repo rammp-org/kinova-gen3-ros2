@@ -584,3 +584,29 @@ def test_release_then_jog_moves_on_first_press():
             assert moves_after(fake, t1)
 
     run(main())
+
+
+def test_disconnect_release_needs_viewer_key_up():
+    """A viewer holding a key while the controller leaves must press afresh."""
+
+    async def main():
+        async with rig() as (fake, panel, page):
+            a = await page()
+            b = await page()
+            await a.jog(0.8)
+            b_jog = {**JOG, "axis": 3}
+            b_holding = asyncio.ensure_future(b.jog(2.0, b_jog))
+            await b.wait(lambda m: m["t"] == "confirm", what="viewer confirm")
+            t0 = time.monotonic()
+            await a.close()
+            await wait_until(lambda: fake.count("release") == 1, 3.0, "release")
+            await b_holding  # b's key stays down well past the release
+            stop_latency(fake, t0, "disconnect_viewer_held")
+            assert fake.count("acquire") == 1
+            await b.send({"t": "jog_stop"})
+            t1 = time.monotonic()
+            await b.jog(0.6, b_jog)
+            assert fake.count("acquire") == 2
+            assert moves_after(fake, t1)
+
+    run(main())

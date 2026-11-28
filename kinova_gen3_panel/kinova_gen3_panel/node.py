@@ -483,7 +483,6 @@ class ArmPanel(Node):
             if not self._control.holding:
                 self._say(c.id, "info", "The panel doesn't hold control")
                 return
-            self._hold_keys_up()
             self._begin_release("release")
 
     # ------------------------------------------------------------ control
@@ -558,6 +557,9 @@ class ArmPanel(Node):
             return
         self._releasing = why
         self._release_sent = False
+        # Any reason (release, disconnect, idle): a key held anywhere, e.g. a
+        # viewer's, must come up before it can take the freed arm and move it.
+        self._hold_keys_up()
         self._stop_jog(time.monotonic())
         self._advance_release()
 

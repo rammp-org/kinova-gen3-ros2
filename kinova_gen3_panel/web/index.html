@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kinova Gen3 panel</title>
+<link rel="stylesheet" href="vendor/ax/tokens.css">
+<link rel="stylesheet" href="vendor/fonts/fonts.css">
+<script type="importmap">{ "imports": {
+  "three": "./vendor/three/build/three.module.js",
+  "three/addons/": "./vendor/three/examples/jsm/",
+  "three/examples/jsm/": "./vendor/three/examples/jsm/" } }</script>
+</head>
+<body class="ax">
+<h1>Kinova Gen3 panel</h1>
+<script type="module">
+import { axScene } from './vendor/ax/ax-three.js';
+import URDFLoader from './vendor/urdf-loader/URDFLoader.js';
+// Stub: the real page replaces this.
+window.axScene = axScene;
+window.URDFLoader = URDFLoader;
+</script>
+</body>
+</html>

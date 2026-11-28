@@ -161,7 +161,7 @@ def nonzero(s):
     return any(abs(v) > 1e-12 for v in s.values)
 
 
-def stop_latency(fake, t0, case):
+def stop_latency(fake, t0, case, bound=BOUND):
     """First all-zero setpoint after t0, and nothing moving after it."""
     sps = [s for s in fake.snapshot() if s.topic != "/setpoint/gripper"]
     assert any(nonzero(s) for s in sps if s.t < t0), "the jog never moved"
@@ -171,7 +171,7 @@ def stop_latency(fake, t0, case):
     assert not any(nonzero(s) for s in after[zi:]), "moved after the zero"
     lat = after[zi].t - t0
     print(f"LATENCY {case} {lat:.4f}")
-    assert lat <= BOUND, f"{case}: zero {lat:.3f} s after the stop"
+    assert lat <= bound, f"{case}: zero {lat:.3f} s after the stop"
     return lat
 
 
@@ -183,7 +183,8 @@ def test_key_release_stops():
             t0 = time.monotonic()
             await p.send({"t": "jog_stop"})
             await asyncio.sleep(0.5)
-            stop_latency(fake, t0, "key_release")
+            # The stop acts at once, not at the next 50 Hz tick or the deadman.
+            stop_latency(fake, t0, "key_release", bound=0.05)
 
     run(main())
 
@@ -452,5 +453,134 @@ def test_not_implemented_messages_answer():
             e = await p.wait(lambda m: m["t"] == "event", what="event")
             assert e["text"] == "not implemented yet"
             assert fake.snapshot() == [] and fake.count("acquire") == 0
+
+    run(main())
+
+
+def moves_after(fake, t):
+    return any(
+        nonzero(s)
+        for s in fake.snapshot()
+        if s.t > t and s.topic != "/setpoint/gripper"
+    )
+
+
+def test_estop_release_needs_key_up():
+    """A key held through an e-stop and its release never moves the arm again."""
+
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await p.jog(1.0)
+            holding = asyncio.ensure_future(p.jog(3.5))
+            await asyncio.sleep(0.2)
+            t0 = time.monotonic()
+            await p.send({"t": "estop"})
+            await wait_until(lambda: fake.estopped, what="arm e-stopped")
+            await asyncio.sleep(1.5)  # past the panel's own idle close
+            await p.send({"t": "estop_release"})
+            await wait_until(lambda: not fake.estopped, what="e-stop cleared")
+            await holding  # the key stays down ~1.7 s after the release
+            stop_latency(fake, t0, "estop_key_held")
+            assert fake.count("acquire") == 1
+            await p.wait(
+                lambda m: m["t"] == "event"
+                and m["text"] == "Release the key to jog again",
+                what="key-up event",
+            )
+            await p.send({"t": "jog_stop"})
+            t1 = time.monotonic()
+            await p.jog(0.6)
+            assert moves_after(fake, t1)
+
+    run(main())
+
+
+def test_loss_needs_key_up():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await p.jog(1.0)
+            holding = asyncio.ensure_future(p.jog(2.0))
+            await asyncio.sleep(0.2)
+            t0 = time.monotonic()
+            fake.seize("x")
+            await asyncio.sleep(0.5)
+            fake.free()  # x lets go: the arm is unowned while the key is still down
+            await holding
+            stop_latency(fake, t0, "loss_key_held")
+            assert fake.count("acquire") == 1  # no re-acquire on a held key
+            await p.send({"t": "jog_stop"})
+            t1 = time.monotonic()
+            await p.jog(0.6)
+            assert fake.count("acquire") == 2
+            assert moves_after(fake, t1)
+
+    run(main())
+
+
+def test_failed_acquire_clears_controller():
+    async def main():
+        async with rig() as (fake, panel, page):
+            fake.accept_acquire = False
+            a = await page()
+            b = await page()
+            await a.jog(0.3)
+            await a.wait(
+                lambda m: m["t"] == "event"
+                and m["text"].startswith("Could not take control"),
+                what="acquire failure",
+            )
+            await a.send({"t": "jog_stop"})
+            await asyncio.sleep(0.2)
+            st = [m for m in a.of("state")][-1]
+            assert st["role"] == "viewer"
+            await b.jog(0.3)  # inside a's 1 s back-off
+            await b.send({"t": "jog_stop"})
+            await asyncio.sleep(1.2)
+            await b.jog(0.3)  # after it: b tries for itself
+            assert b.of("confirm") == []
+            assert fake.count("acquire") == 2
+            assert [m for m in a.of("state")][-1]["role"] == "viewer"
+
+    run(main())
+
+
+def test_late_grant_is_released():
+    async def main():
+        async with rig() as (fake, panel, page):
+            fake.acquire_delay_s = 2.6  # past the panel's 2 s call timeout
+            p = await page()
+            await p.jog(0.3)
+            await p.send({"t": "jog_stop"})
+            await p.wait(
+                lambda m: m["t"] == "event" and "timed out" in m["text"],
+                timeout=3.0,
+                what="acquire timeout",
+            )
+            await wait_until(lambda: fake.count("release") == 1, 3.0, "late release")
+            assert fake.owner == ""
+            assert fake.snapshot() == []
+            assert [m for m in p.of("state")][-1]["role"] == "viewer"
+
+    run(main())
+
+
+def test_release_then_jog_moves_on_first_press():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await p.jog(0.3)
+            await p.send({"t": "jog_stop"})
+            await asyncio.sleep(0.1)  # the stream is still open (idle close is 1 s)
+            await p.send({"t": "release"})
+            await wait_until(lambda: fake.count("release") == 1, 3.0, "release")
+            assert "close" in fake.call_names()
+            await p.send({"t": "take_control"})
+            await wait_until(lambda: fake.count("acquire") == 2, 3.0, "take control")
+            await p.wait(lambda m: m["t"] == "state" and m["control"]["ours"])
+            t1 = time.monotonic()
+            await p.jog(0.5)
+            assert moves_after(fake, t1)
 
     run(main())

@@ -67,6 +67,11 @@ LATCHED = QoSProfile(
 )
 SETPOINT = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
 ESTOP = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
+STREAM_STATUS = QoSProfile(
+    depth=10,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+)
 
 PARAMS = {
     "host": "0.0.0.0",
@@ -114,6 +119,7 @@ class ArmPanel(Node):
         self._stream_ctrl = ""
         self._stream_token = bytes(16)
         self._stream_seen_open = False  # last /stream_status.open
+        self._stream_seen_ctrl = ""  # its controller, while open
         self._acquiring = False
         self._acquire_retry = 0.0
         self._releasing = None  # why, while a release is under way
@@ -136,6 +142,12 @@ class ArmPanel(Node):
         self._deadman_h = None
         self._pages = {}  # id -> WsClient; touched only on the asyncio thread
         self._said = {}  # (client id, text) -> time, to throttle repeats
+        self._said_lock = threading.Lock()  # _said is touched from both threads
+        # Pages whose last jog message was a held (key down), and pages that must
+        # send jog_stop (key up) before their jogs count again: set by an e-stop,
+        # a control loss, the arm closing our stream, or a release.
+        self._key_down = set()
+        self._need_key_up = set()
 
         self._handlers = {
             "jog": self._on_jog,
@@ -183,7 +195,7 @@ class ArmPanel(Node):
             StreamStatus,
             "/stream_status",
             self._on_stream_status,
-            LATCHED,
+            STREAM_STATUS,
             callback_group=cb,
         )
         sub(EStopMsg, "/estop", self._on_estop_msg, ESTOP, callback_group=cb)
@@ -281,21 +293,24 @@ class ArmPanel(Node):
 
     def _say(self, to, level, text, throttle=True) -> None:
         """An event; the same text to the same page at most once a second."""
-        if throttle and to is not None:
-            now = time.monotonic()
-            if now - self._said.get((to, text), -1e9) < 1.0:
-                return
-            if len(self._said) > 256:
-                self._said = {k: t for k, t in self._said.items() if now - t < 1.0}
-            self._said[(to, text)] = now
+        if throttle and to is not None and not self._fresh_say((to, text)):
+            return
         self._emit(to, {"t": "event", "level": level, "text": text})
 
-    def _confirm(self, c, m, text) -> None:
-        key = (c.id, "confirm:" + text)
+    def _fresh_say(self, key) -> bool:
+        """True (and remembered) unless key was said in the last second."""
         now = time.monotonic()
-        if now - self._said.get(key, -1e9) < 1.0:
+        with self._said_lock:
+            if now - self._said.get(key, -1e9) < 1.0:
+                return False
+            if len(self._said) > 256:
+                self._said = {k: t for k, t in self._said.items() if now - t < 1.0}
+            self._said[key] = now
+            return True
+
+    def _confirm(self, c, m, text) -> None:
+        if not self._fresh_say((c.id, "confirm:" + text)):
             return
-        self._said[key] = now
         self._emit(c.id, {"t": "confirm", "req": {**m, "force": False}, "text": text})
 
     def _role(self, cid) -> str:
@@ -327,6 +342,8 @@ class ArmPanel(Node):
     def _on_disconnect(self, c, reason) -> None:
         self._pages.pop(c.id, None)
         with self._lock:
+            self._key_down.discard(c.id)
+            self._need_key_up.discard(c.id)
             if self._control.client_gone(c.id):
                 self._begin_release("disconnect")
 
@@ -394,8 +411,14 @@ class ArmPanel(Node):
     def _on_jog(self, c, m) -> None:
         with self._lock:
             now = time.monotonic()
-            if self._estop.state in ("engaged", "releasing"):
-                self._say(c.id, "warn", "The panel e-stop is engaged")
+            self._key_down.add(c.id)
+            if self._estop.state in ("engaged", "releasing") or self._arm_estopped():
+                # A key pressed during a stop must come up before it counts.
+                self._need_key_up.add(c.id)
+                self._say(c.id, "warn", "The e-stop is engaged")
+                return
+            if c.id in self._need_key_up:
+                self._say(c.id, "warn", "Release the key to jog again")
                 return
             if not self._gate(c, m, now):
                 return
@@ -416,7 +439,16 @@ class ArmPanel(Node):
 
     def _on_jog_stop(self, c, m) -> None:
         with self._lock:
+            self._key_down.discard(c.id)
+            self._need_key_up.discard(c.id)  # only this page's own key-up clears it
             self._stop_jog(time.monotonic())
+
+    def _arm_estopped(self) -> bool:
+        return bool(self._status and self._status.estopped)
+
+    def _hold_keys_up(self) -> None:
+        """Every key down now must come up before it moves the arm again."""
+        self._need_key_up |= self._key_down
 
     def _on_jog_speed(self, c, m) -> None:
         with self._lock:
@@ -432,13 +464,13 @@ class ArmPanel(Node):
         with self._lock:
             now = time.monotonic()
             self._publish_estop(self._estop.press(now))
+            self._hold_keys_up()
             self._stop_jog(now)
 
     def _on_estop_release(self, c, m) -> None:
         with self._lock:
             now = time.monotonic()
-            arm_estopped = bool(self._status and self._status.estopped)
-            self._publish_estop(self._estop.request_release(now, arm_estopped))
+            self._publish_estop(self._estop.request_release(now, self._arm_estopped()))
 
     def _on_take(self, c, m) -> None:
         with self._lock:
@@ -451,6 +483,7 @@ class ArmPanel(Node):
             if not self._control.holding:
                 self._say(c.id, "info", "The panel doesn't hold control")
                 return
+            self._hold_keys_up()
             self._begin_release("release")
 
     # ------------------------------------------------------------ control
@@ -474,20 +507,20 @@ class ArmPanel(Node):
             self._stop_jog(now)  # 6b: and cancel its goal
             self._say(previous, "warn", "Another browser took control", throttle=False)
         if d is Decision.ACQUIRE:
-            self._acquire(now)
+            if now < self._acquire_retry:  # back-off after a failed acquire
+                self._control.client_gone(c.id)
+                self._say(c.id, "warn", "Taking control failed; try again in a moment")
+                return False
+            self._acquiring = True
+            self._call(
+                self._acquire_cli,
+                AcquireControl.Request(owner_id=OWNER),
+                self._on_acquired,
+                "acquire_control",
+                late=self._on_late_grant,
+            )
             return False
         return True
-
-    def _acquire(self, now) -> None:
-        if now < self._acquire_retry:
-            return
-        self._acquiring = True
-        self._call(
-            self._acquire_cli,
-            AcquireControl.Request(owner_id=OWNER),
-            self._on_acquired,
-            "acquire_control",
-        )
 
     def _on_acquired(self, resp, err) -> None:
         self._acquiring = False
@@ -496,13 +529,26 @@ class ArmPanel(Node):
             self._acquire_retry = time.monotonic() + 1.0
             why = err or resp.message or "refused"
             self._say(cid, "error", f"Could not take control: {why}", throttle=False)
+            if cid is not None and not self._control.holding:
+                self._control.client_gone(
+                    cid
+                )  # nobody controls: no false "another browser"
             return
         self._control.acquired(bytes(int(b) for b in resp.token), int(resp.generation))
         if cid is None:  # the browser left while we were acquiring
             self._begin_release("disconnect")
 
+    def _on_late_grant(self, resp) -> None:
+        """An acquire answered after its timeout: give that grant straight back."""
+        if not resp.accepted:
+            return
+        req = ReleaseControl.Request(token=[int(b) for b in resp.token])
+        self._call(self._release_cli, req, lambda r, e: None, "release_control")
+        self._say(None, "info", "Gave back a late grant of control")
+
     def _lost(self, who) -> None:
         """Another owner (or a restart) took the arm. Stop first, then say so."""
+        self._hold_keys_up()
         self._stop_jog(time.monotonic())  # 6b: and cancel the goal
         self._say(None, "warn", _loss_text(who))
 
@@ -546,12 +592,17 @@ class ArmPanel(Node):
 
     def _on_control_status(self, m) -> None:
         with self._lock:
+            if m.estopped and not self._arm_estopped():  # any source, e.g. the MIB
+                self._hold_keys_up()
+                self._stop_jog(time.monotonic())
             self._status = m
             who = self._control.on_status(
                 Status(
                     m.owned, m.owner_id, m.generation, m.estopped, m.arbitration_enabled
                 )
             )
+            if who == "nobody" and self._release_sent:
+                return  # our own release_control, seen before its reply
             if who:
                 self._lost(who)
 
@@ -641,6 +692,7 @@ class ArmPanel(Node):
     def _close_stream(self) -> None:
         if self._stream != "open":
             return
+        self._jog.closing()  # our own close (e.g. release): closed() must not latch
         self._publish_zero()
         self._stream = "closing"
         req = CloseStream.Request(token=list(self._stream_token))
@@ -653,11 +705,14 @@ class ArmPanel(Node):
 
     def _on_stream_status(self, m) -> None:
         with self._lock:
-            was = self._stream_seen_open
+            was = self._stream_seen_open and self._stream_seen_ctrl == self._stream_ctrl
             self._stream_seen_open = m.open
-            # Only an open -> closed edge while our stream is open: never while
-            # we are still opening, and not for our own close (its reply does it).
+            self._stream_seen_ctrl = m.controller if m.open else ""
+            # Only an open -> closed edge of our controller while our stream is open:
+            # never while we are still opening, and not for our own close (its reply
+            # does it).
             if was and not m.open and self._stream == "open":
+                self._hold_keys_up()
                 self._publish_zero()
                 self._jog.closed()
                 self._stream = "closed"
@@ -812,17 +867,22 @@ class ArmPanel(Node):
 
     # ------------------------------------------------------------ service calls
 
-    def _call(self, cli, req, handler, name) -> None:
-        """call_async with a bounded timeout. handler(resp | None, err) runs once, locked."""
+    def _call(self, cli, req, handler, name, late=None) -> None:
+        """call_async with a bounded timeout. handler(resp | None, err) runs once, locked.
+
+        late(resp), if given, gets a response that arrives after the timeout.
+        """
         done = []
 
         def finish(resp, err):
             with self._lock:
-                if done:
-                    return
-                done.append(True)
                 try:
-                    handler(resp, err)
+                    if not done:
+                        done.append(True)
+                        handler(resp, err)
+                    elif late is not None and resp is not None and len(done) == 1:
+                        done.append(True)  # the reply after a timeout, once
+                        late(resp)
                 except Exception:
                     self.get_logger().error(
                         f"{name} handler failed", throttle_duration_sec=1.0

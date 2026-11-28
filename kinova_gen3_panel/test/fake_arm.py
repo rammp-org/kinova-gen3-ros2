@@ -64,6 +64,9 @@ class FakeArm(Node):
         self.calls = []
         self.accept_open = True
         self.accept_acquire = True
+        self.acquire_delay_s = 0.0  # answer /acquire_control this late
+        self.estopped = False
+        self._engaged = set()  # sources holding the stop
         self.generation = 0
         self.owner = ""
         self.token = bytes(16)
@@ -120,6 +123,14 @@ class FakeArm(Node):
             self.generation += 1
         self._publish_status()
 
+    def free(self):
+        """The current owner releases the arm (no generation bump)."""
+        with self._lock:
+            self._halt()
+            self.owner = ""
+            self.token = bytes(16)
+        self._publish_status()
+
     def add_trigger(self, name):
         self._extra.append(self.create_service(Trigger, name, self._trigger(name)))
 
@@ -136,7 +147,9 @@ class FakeArm(Node):
     def _acquire(self, req, resp):
         with self._lock:
             self._record("acquire", req)
-            if not self.accept_acquire:
+        time.sleep(self.acquire_delay_s)
+        with self._lock:
+            if not self.accept_acquire or self.estopped:
                 resp.accepted = False
                 resp.message = "refused by the fake"
                 return resp
@@ -218,7 +231,7 @@ class FakeArm(Node):
         with self._lock:
             m = ControlStatus(
                 arbitration_enabled=True,
-                estopped=False,
+                estopped=self.estopped,
                 owned=self.owner != "",
                 owner_id=self.owner,
                 generation=self.generation,
@@ -257,3 +270,15 @@ class FakeArm(Node):
         t = time.monotonic()
         with self._lock:
             self.estops.append((t, m))
+            # Like the real arbiter: an engage drops the owner and latches the stop;
+            # NOT_ENGAGED from every engaged source clears it.
+            was = self.estopped
+            if m.state == EStop.STATE_ENGAGED:
+                self._engaged.add(m.source)
+                self.owner = ""
+                self.token = bytes(16)
+            else:
+                self._engaged.discard(m.source)
+            self.estopped = bool(self._engaged)
+        if self.estopped != was:
+            self._publish_status()

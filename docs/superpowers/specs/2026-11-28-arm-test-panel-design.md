@@ -1,6 +1,6 @@
 # Arm test panel: a web page on the Jetson that exercises the arm
 
-Date: 2026-11-28. Status: design, awaiting approval (builder check folded in).
+Date: 2026-11-28. Status: design approved 2026-11-28; handed off for planning and implementation.
 Lives in: kinova-gen3-ros2 (new Python package next to `kinova_gen3_ros2`).
 
 ## Why
@@ -26,7 +26,7 @@ hands control back and forth with the rest of the system without any of that.
 
 - An end-user UI. This is for the people testing the arm.
 - Unplanned point-to-point moves. Without cuRobo the panel jogs only (Swapnil).
-- Authentication. The panel is for the robot's own network (see Constraints).
+- Authentication, for now (see Constraints).
 - Reading robot-specific config files (cuRobo yaml, deployment config). Everything comes
   from ROS at runtime.
 
@@ -177,9 +177,10 @@ URDF view and the obstacles in the `arm_mount` frame.
 
 ## Constraints
 
-- No authentication, by design for a test tool. Anyone on the robot's network who can
-  reach the port can move the arm. The Jetsons sit on an isolated robot LAN only
-  (Swapnil), so the default bind is all interfaces; the address is still a parameter.
+- No authentication, and the default bind is all interfaces, including Tailscale, which
+  must work. The Jetson is sometimes on shared Wi-Fi, so anyone on that network who can
+  reach the port can move the arm. Swapnil accepts this for now ("keep it open"); revisit
+  before the panel is used outside the team. The bind address is a parameter.
 - It must not disturb the driver: measure the driver's cycle timing (p50/p99/p99.9/max,
   overruns) on the Jetson with and without the panel open and jogging.
 - Depends only on `rammp_arm_interfaces`, `rammp_common_interfaces` and standard

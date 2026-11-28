@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 #include "trajectory_msgs/msg/joint_trajectory.hpp"
+#include "sensor_msgs/msg/imu.hpp"
+#include "kinova_lowlevel/joint_types.h"
 namespace kinova_gen3_ros2 {
 using ExecuteJointTrajectory =
     rammp_arm_interfaces::action::ExecuteJointTrajectory;
@@ -108,4 +110,12 @@ kinova::interface::GripperSetpoint
 to_gripper_setpoint(const rammp_arm_interfaces::msg::GripperSetpoint &m);
 rammp_arm_interfaces::msg::GripperState
 to_gripper_state_msg(const kinova::interface::GripperState &g);
+
+// /arm/base_imu: the arm base IMU as the driver passes it through. frame_id is
+// the base link, the IMU's frame. No orientation estimate: covariance[0] = -1
+// (REP 145). Covariances otherwise unknown (zero).
+inline constexpr char kBaseImuTopic[] = "/arm/base_imu";
+inline constexpr char kBaseImuFrame[] = "arm_base_link";
+sensor_msgs::msg::Imu to_imu_msg(const kinova::BaseImu &imu,
+                                 const builtin_interfaces::msg::Time &stamp);
 } // namespace kinova_gen3_ros2

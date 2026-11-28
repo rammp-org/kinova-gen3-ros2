@@ -33,7 +33,8 @@ planner and three of the four action servers accept goals that can never succeed
 | `/stream_status`            | `rammp_arm_interfaces/StreamStatus`     | on change | The streaming session as core sees it. Latched.                                                                                                                                                                                                                                                                                                 |
 | `/gripper_state`            | `rammp_arm_interfaces/GripperState`     | 20 Hz     | `position`, `effort`, `current`, `present`.                                                                                                                                                                                                                                                                                                     |
 | `/contact_monitor/residual` | `sensor_msgs/JointState`                | 50 Hz     | Only with `contact_debug_topic:=true` (off by default), for tuning: the contact observer's `r` (estimated external joint torque, N·m) in `effort`, `name` the seven arm joints as on `/joint_states`, `position` and `velocity` empty. Reliable QoS. Not created with `contact_detection:=off`. See [Contact stops](#contact-stops).            |
-| `/diagnostics`              | `diagnostic_msgs/DiagnosticArray`       | 1 Hz      | Six REP 107 tasks: `Arbitration`, `Arm`, `Arm link`, `Gripper`, `Contact detection`, `Speed scale` (always OK; the value in force).                                                                                                                                                                                                             |
+| `/arm/base_imu`             | `sensor_msgs/Imu`                       | ~200 Hz   | The arm base IMU, passed through by the driver: `linear_acceleration` as the arm reports it (m/s², gravity included), `angular_velocity` rad/s, both in `arm_base_link`. No orientation (`orientation_covariance[0] = -1`). Best-effort QoS. Not published while the driver reports it invalid.                                                 |
+| `/diagnostics`              | `diagnostic_msgs/DiagnosticArray`       | 1 Hz      | Seven REP 107 tasks: `Arbitration`, `Arm`, `Arm link`, `Gripper`, `Contact detection`, `Speed scale` (always OK; the value in force), `Stabilization` (see [Held-object stabilization](#held-object-stabilization)).                                                                                                                            |
 
 `/joint_states` and `/ee_state` are best-effort, so CLI subscribers
 must match: `ros2 topic echo --qos-reliability best_effort /joint_states`.
@@ -281,22 +282,23 @@ the arm reports a fault.
 
 ## Parameters
 
-| Name                           | Default                                   | Meaning                                                                                                                                                                        |
-| ------------------------------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `arbitration_mode`             | `disabled`                                | `enforced` or `disabled`. **Read-only at launch** — core's mode is a constructor argument with no setter, so a dynamic parameter would appear to work and silently do nothing. |
-| `expect_gripper`               | `true`                                    | Whether to WARN on `/diagnostics` when no gripper is reported.                                                                                                                 |
-| `global_speed_scale`           | `1.0`                                     | Slows every arm motion by this factor, `[0.01, 1.0]`. See [Speed scale](#speed-scale). **Live**: settable at runtime by anyone (no token).                                     |
-| `contact_detection`            | `enforce`                                 | `enforce`, `observe` or `off`. See [Contact stops](#contact-stops). **Read-only at launch**, like every `contact_*` and `float_*` parameter.                                   |
-| `contact_gain`                 | `25.0`                                    | Observer gain `K`, rad/s. Settling after a start or clear is `5/K` s.                                                                                                          |
-| `contact_debounce_cycles`      | `5`                                       | Consecutive RT cycles over `θ` that make a trip.                                                                                                                               |
-| `contact_thresholds_sensitive` | `[8.0, 8.0, 6.0, 6.0, 2.0, 2.0, 2.0]`     | `PROFILE_SENSITIVE`, N·m, joints 1..7.                                                                                                                                         |
-| `contact_thresholds_default`   | `[16.0, 16.0, 12.0, 12.0, 4.0, 4.0, 4.0]` | `PROFILE_DEFAULT`, active at start.                                                                                                                                            |
-| `contact_thresholds_loose`     | `[24.0, 24.0, 18.0, 18.0, 6.0, 6.0, 6.0]` | `PROFILE_LOOSE`.                                                                                                                                                               |
-| `contact_thresholds_ceiling`   | `[30.0, 30.0, 22.0, 22.0, 7.0, 7.0, 7.0]` | Per-joint upper bound on every profile and every custom value.                                                                                                                 |
-| `float_damping`                | `[5.0, 5.0, 5.0, 5.0, 1.5, 1.5, 1.5]`     | Float-mode joint damping `D`, N·m·s/rad.                                                                                                                                       |
-| `float_spring`                 | `[28.6, 28.6, 28.6, 28.6, 8.6, 8.6, 8.6]` | Float-mode anchor spring `K_s`, N·m/rad.                                                                                                                                       |
-| `float_drag_band_deg`          | `2.0`                                     | How far the float anchor trails the arm, deg.                                                                                                                                  |
-| `contact_debug_topic`          | `false`                                   | Publish `r` on `/contact_monitor/residual` at 50 Hz, for tuning. Ignored with `contact_detection:=off`.                                                                        |
+| Name                           | Default                                   | Meaning                                                                                                                                                                           |
+| ------------------------------ | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `arbitration_mode`             | `disabled`                                | `enforced` or `disabled`. **Read-only at launch** — core's mode is a constructor argument with no setter, so a dynamic parameter would appear to work and silently do nothing.    |
+| `expect_gripper`               | `true`                                    | Whether to WARN on `/diagnostics` when no gripper is reported.                                                                                                                    |
+| `global_speed_scale`           | `1.0`                                     | Slows every arm motion by this factor, `[0.01, 1.0]`. See [Speed scale](#speed-scale). **Live**: settable at runtime by anyone (no token).                                        |
+| `contact_detection`            | `enforce`                                 | `enforce`, `observe` or `off`. See [Contact stops](#contact-stops). **Read-only at launch**, like every `contact_*` and `float_*` parameter.                                      |
+| `contact_gain`                 | `25.0`                                    | Observer gain `K`, rad/s. Settling after a start or clear is `5/K` s.                                                                                                             |
+| `contact_debounce_cycles`      | `5`                                       | Consecutive RT cycles over `θ` that make a trip.                                                                                                                                  |
+| `contact_thresholds_sensitive` | `[8.0, 8.0, 6.0, 6.0, 2.0, 2.0, 2.0]`     | `PROFILE_SENSITIVE`, N·m, joints 1..7.                                                                                                                                            |
+| `contact_thresholds_default`   | `[16.0, 16.0, 12.0, 12.0, 4.0, 4.0, 4.0]` | `PROFILE_DEFAULT`, active at start.                                                                                                                                               |
+| `contact_thresholds_loose`     | `[24.0, 24.0, 18.0, 18.0, 6.0, 6.0, 6.0]` | `PROFILE_LOOSE`.                                                                                                                                                                  |
+| `contact_thresholds_ceiling`   | `[30.0, 30.0, 22.0, 22.0, 7.0, 7.0, 7.0]` | Per-joint upper bound on every profile and every custom value.                                                                                                                    |
+| `float_damping`                | `[5.0, 5.0, 5.0, 5.0, 1.5, 1.5, 1.5]`     | Float-mode joint damping `D`, N·m·s/rad.                                                                                                                                          |
+| `float_spring`                 | `[28.6, 28.6, 28.6, 28.6, 8.6, 8.6, 8.6]` | Float-mode anchor spring `K_s`, N·m/rad.                                                                                                                                          |
+| `float_drag_band_deg`          | `2.0`                                     | How far the float anchor trails the arm, deg.                                                                                                                                     |
+| `contact_debug_topic`          | `false`                                   | Publish `r` on `/contact_monitor/residual` at 50 Hz, for tuning. Ignored with `contact_detection:=off`.                                                                           |
+| `stabilize_when_holding`       | `true`                                    | Stabilize a held object while nobody has control of the arm. See [Held-object stabilization](#held-object-stabilization). **Live**; setting it false ends a session (easing out). |
 
 The thresholds come from the 2026-10-30 push tests (see
 [False positives](#false-positives)) and are still being tuned on the arm. Every array must have
@@ -325,6 +327,32 @@ for changes, or read the `Speed scale` task on `/diagnostics`. A value outside
 the scale as it was. On restart the value from the params file (the deployment's
 default) applies again; nothing set at runtime is persisted. No token is needed:
 anyone may raise or lower it.
+
+### Held-object stabilization
+
+While the orchestrator's world state says the gripper holds something and nobody has
+control of the arm, the node takes the arm itself and tilts the held object against
+the chair's measured acceleration (the arm base IMU), in impedance, holding the
+gripper's position. It lets go the moment anyone else takes the arm. The guide:
+[Held-object stabilization](guide-stabilization.md).
+
+- **It reads** `/rammp_orchestrator/get_world_state` about once a second
+  (`gripper.holding` not null, any object). No orchestrator means nothing held: the
+  node behaves exactly as without this feature.
+- **It starts** only after an owner releases control normally (`/release_control`)
+  while something is held, and only while the arm link is running, no e-stop is
+  engaged and no contact stop is latched. A revoke, an e-stop, a fault clear, a
+  reconnect or a node restart leaves the arm alone until the next normal release.
+- **While it holds the arm** it is the owner on `/control_status`
+  (`kinova_gen3_node/stabilizer`), it has an `ee_pose_impedance` stream open, and
+  contact detection uses `PROFILE_LOOSE` (the previous profile comes back when it
+  lets go). The `Stabilization` diagnostics task says `holds the arm`.
+- **Anything that moves the arm takes control first.** With
+  `arbitration_mode: disabled` a command that never acquired is still allowed, but
+  while the stabilizer's stream is open the driver refuses every other goal ("a
+  stream owns the arm"). Acquiring control (`/acquire_control`) ends stabilization
+  at once; the orchestrator, the test panel and orchestrator-run engines already
+  acquire. A CLI call or a standalone engine run must too.
 
 ## Requirements
 

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Held-object stabilization.** While the orchestrator's world state says the
+  gripper holds something (`gripper.holding` not null) and nobody has control of the
+  arm, the node takes the arm itself and tilts the object against the chair's
+  acceleration from the arm base IMU, in impedance, letting go the moment anyone
+  else acquires control. Armed only by a normal `/release_control`; never starts
+  after an e-stop, revoke, fault clear, reconnect or restart. New parameter
+  `stabilize_when_holding` (default `true`), new `Stabilization` diagnostics task,
+  new topic `/arm/base_imu`. See `docs/guide-stabilization.md`.
+  *Do:* make sure everything that moves the arm acquires control first: while the
+  stabilizer holds the arm, a goal from someone who never acquired is refused, even
+  with `arbitration_mode: disabled`. Needs the driver's `JointFeedback::base_imu`
+  (kinova-gen3-driver#126) and builds against `rammp_orchestrator_interfaces` (in
+  the base image) and `libjsoncpp-dev` (rosdep).
+
 ## 2.1.0 — 2026-11-16
 
 A minor release. The model can carry Kinova's sensor puck between the flange and the

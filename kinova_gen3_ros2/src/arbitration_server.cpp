@@ -80,6 +80,7 @@ void ArbitrationServer::forget_token() {
 void ArbitrationServer::on_acquire(
     const std::shared_ptr<AcquireControl::Request> req,
     std::shared_ptr<AcquireControl::Response> resp) {
+  std::lock_guard<std::mutex> own(own_m_);
   // Read BEFORE granting: grant() SEIZES. If someone already holds the arm they
   // are about to be dispossessed and their in-flight goal settled -9. In a
   // high-trust system an unexpected seizure is exactly the mistake this tier
@@ -115,6 +116,21 @@ void ArbitrationServer::on_acquire(
 void ArbitrationServer::on_release(
     const std::shared_ptr<ReleaseControl::Request> req,
     std::shared_ptr<ReleaseControl::Response> resp) {
+  // The event is delivered under own_m_ so a revoke cannot overtake it; the
+  // listener takes only its own leaf lock.
+  std::lock_guard<std::mutex> own(own_m_);
+  if (!release_locked(req->token)) {
+    resp->released = false;
+    resp->message = "token does not match the current owner";
+    RCLCPP_WARN(node_->get_logger(), "release_control refused: token mismatch");
+    return;
+  }
+  resp->released = true;
+  resp->message = "";
+  notify(ControlEnded::kReleased);
+}
+
+bool ArbitrationServer::release_locked(const Token &token) {
   // ArbitrationStatus deliberately does NOT carry the token -- publishing a
   // capability on a status topic would defeat it -- so the check is against the
   // token granted here. Sound because ArbitrationServer is the only caller
@@ -122,19 +138,51 @@ void ArbitrationServer::on_release(
   bool ok = false;
   {
     std::lock_guard<std::mutex> l(m_);
-    ok = have_retained_ && req->token == retained_token_;
+    ok = have_retained_ && token == retained_token_;
   }
-  if (!ok) {
-    resp->released = false;
-    resp->message = "token does not match the current owner";
-    RCLCPP_WARN(node_->get_logger(), "release_control refused: token mismatch");
-    return;
-  }
+  if (!ok)
+    return false;
   arb_.revoke();
   forget_token();
-  resp->released = true;
-  resp->message = "";
   publish_status_if_changed();
+  return true;
+}
+
+std::optional<GrantResult>
+ArbitrationServer::acquire_if_free(const std::string &owner_id) {
+  std::lock_guard<std::mutex> own(own_m_);
+  const ArbitrationStatus s = arb_.status();
+  if (s.owned || s.estopped)
+    return std::nullopt;
+  const GrantResult r = arb_.grant(owner_id);
+  if (!r.accepted)
+    return std::nullopt;
+  {
+    std::lock_guard<std::mutex> l(m_);
+    have_retained_ = true;
+    retained_token_ = r.token;
+  }
+  publish_status_if_changed();
+  return r;
+}
+
+bool ArbitrationServer::as_owner(const Token &token,
+                                 const std::function<void()> &f) {
+  std::lock_guard<std::mutex> own(own_m_);
+  {
+    std::lock_guard<std::mutex> l(m_);
+    if (!have_retained_ || token != retained_token_)
+      return false;
+  }
+  if (!arb_.status().owned) // e-stopped since (estop does not take own_m_)
+    return false;
+  f();
+  return true;
+}
+
+bool ArbitrationServer::release_if_owner(const Token &token) {
+  std::lock_guard<std::mutex> own(own_m_);
+  return release_locked(token);
 }
 
 void ArbitrationServer::on_revoke(
@@ -144,11 +192,13 @@ void ArbitrationServer::on_revoke(
   // no lease.
   RCLCPP_WARN(node_->get_logger(), "operator revoke: %s",
               req->reason.empty() ? "(no reason given)" : req->reason.c_str());
+  std::lock_guard<std::mutex> own(own_m_);
   arb_.revoke();
   forget_token();
   resp->revoked = true;
   resp->message = "";
   publish_status_if_changed();
+  notify(ControlEnded::kRevoked);
 }
 
 void ArbitrationServer::on_estop(const EStop::SharedPtr msg) {
@@ -176,6 +226,7 @@ void ArbitrationServer::on_estop(const EStop::SharedPtr msg) {
       arb_.estop();
       forget_token(); // estop() clears ownership inside the Arbiter too
       publish_status_if_changed();
+      notify(ControlEnded::kEstopped);
     }
     return;
   }

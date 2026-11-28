@@ -21,6 +21,9 @@
   <depend>trajectory_msgs</depend>
   <depend>control_msgs</depend>
   <depend>rammp_curobo_interfaces</depend>
+  <!-- Held-object stabilization reads the orchestrator's world state (JSON). -->
+  <depend>rammp_orchestrator_interfaces</depend>
+  <depend>libjsoncpp-dev</depend>
   <test_depend>ament_cmake_gtest</test_depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>

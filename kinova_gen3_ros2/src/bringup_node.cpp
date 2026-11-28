@@ -27,6 +27,9 @@
 #include "kinova_gen3_ros2/gripper_server.h"
 #include "kinova_gen3_ros2/link_server.h"
 #include "kinova_gen3_ros2/speed_scale_param.h"
+#include "kinova_gen3_ros2/stabilization_server.h"
+#include "kinova_gen3_ros2/stabilizer.h"
+#include "kinova_gen3_ros2/message_mapping.h"
 #include "kinova_gen3_ros2/stream_server.h"
 #include "kinova_lowlevel/arm_link.h"
 #include "kinova_lowlevel/contact_monitor.h"
@@ -147,7 +150,10 @@ int main(int argc, char **argv) {
   // thread-safe, and the sim exchanges on the RT thread alongside `dyn`).
   std::optional<Dynamics> dyn, pump_dyn, sim_dyn;
   std::vector<std::string> js_names;
+  Eigen::Matrix3d R_mount_base; // the base IMU's frame in arm_mount
   try {
+    const auto q = kinova_gen3_ros2::base_in_mount(*urdf_xml);
+    R_mount_base = Eigen::Quaterniond(q[0], q[1], q[2], q[3]).toRotationMatrix();
     dyn.emplace(UrdfXml{*urdf_xml}, ee_frame);
     pump_dyn.emplace(UrdfXml{*urdf_xml}, ee_frame);
     if (use_sim)
@@ -450,12 +456,51 @@ int main(int argc, char **argv) {
                                            use_sim ? std::string("sim") : ip,
                                            g_stop, std::move(clear_contact));
 
+  // /arm/base_imu at ~200 Hz from the feedback snapshot, on its own group so it
+  // never queues behind a service.
+  auto imu_pub = node->create_publisher<sensor_msgs::msg::Imu>(
+      kinova_gen3_ros2::kBaseImuTopic, rclcpp::SensorDataQoS());
+  auto imu_group =
+      node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  auto imu_timer = node->create_wall_timer(
+      std::chrono::milliseconds(5),
+      [&snap, imu_pub, node] {
+        JointFeedback fb;
+        if (snap.load(fb) && fb.base_imu.valid)
+          imu_pub->publish(kinova_gen3_ros2::to_imu_msg(fb.base_imu, node->now()));
+      },
+      imu_group);
+
+  // Held-object stabilization: takes the arm itself while something is held
+  // and nobody has control (design 2026-11-28). Declared after everything it
+  // calls, so it is destroyed first; its thread is stopped before sup.stop().
+  kinova_gen3_ros2::Stabilizer stabilizer(
+      {arb, arb, sup,
+       [&arbitration_server](const std::string &id) {
+         return arbitration_server.acquire_if_free(id);
+       },
+       [&arbitration_server](const interface::Token &t) {
+         return arbitration_server.release_if_owner(t);
+       },
+       [&sup] { return sup.arm_ready(); },
+       [&snap](JointFeedback &fb) { return snap.load(fb); },
+       [logger = node->get_logger()](const std::string &m) {
+         RCLCPP_INFO(logger, "%s", m.c_str());
+       }},
+      R_mount_base);
+  kinova_gen3_ros2::StabilizationServer stabilization_server(node, stabilizer);
+  arbitration_server.set_control_ended_listener(
+      [&stabilization_server](kinova_gen3_ros2::ControlEnded e) {
+        stabilization_server.notify_control_ended(e);
+      });
+
   // A signal during setup is a requested stop: do not connect to the arm.
   if (g_stop.load()) {
     rclcpp::shutdown();
     return 0;
   }
   sup.start();
+  stabilization_server.start();
 
   rclcpp::executors::MultiThreadedExecutor ex;
   ex.add_node(node);
@@ -499,7 +544,8 @@ int main(int argc, char **argv) {
       "/control_status; "
       "streaming: /open_stream, /close_stream, /list_controllers, /setpoint/*, "
       "/stream_status; gripper: /setpoint/gripper, /gripper_state; "
-      "link: /clear_faults; contact: /set_contact_thresholds",
+      "link: /clear_faults; contact: /set_contact_thresholds; "
+      "stabilization: /arm/base_imu, stabilize_when_holding",
       use_sim ? "sim" : "real", mode_str.c_str());
   RCLCPP_INFO(node->get_logger(),
               "max_ref_speed [rad/s] = %.2f %.2f %.2f %.2f %.2f %.2f %.2f (%s)",
@@ -521,6 +567,7 @@ int main(int argc, char **argv) {
     g_stop.store(true); // the drain thread runs until g_stop
   }
 
+  stabilization_server.stop();
   sup.stop();
   base->safe_shutdown();
   ex.cancel();

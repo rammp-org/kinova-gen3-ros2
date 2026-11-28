@@ -1,5 +1,6 @@
 // kinova_gen3_ros2/include/kinova_gen3_ros2/robot_description.h
 #pragma once
+#include <array>
 #include <chrono>
 #include <functional>
 #include <optional>
@@ -41,4 +42,10 @@ watch_robot_description(const rclcpp::Node::SharedPtr &node, std::string in_use,
 // that part of TF silently.
 std::vector<std::string> joint_state_names(const std::string &urdf_xml,
                                            std::vector<std::string> arm_joints);
+
+// The orientation of arm_base_link in arm_mount -- the mount rotation the
+// model is rendered with -- as a quaternion {w, x, y, z}, composed over every
+// joint between them. The base IMU reports in arm_base_link; poses are in
+// arm_mount. Throws std::runtime_error naming what is missing.
+std::array<double, 4> base_in_mount(const std::string &urdf_xml);
 } // namespace kinova_gen3_ros2

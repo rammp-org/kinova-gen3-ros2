@@ -489,3 +489,22 @@ TEST(MessageMapping, JointNamesRejectionNamesBothLists) {
   ASSERT_TRUE(why.has_value());
   EXPECT_EQ(why->rfind("goal_tolerance names: ", 0), 0u) << *why;
 }
+
+TEST(MessageMapping, ImuMsgCarriesTheValuesAndAnUnknownOrientation) {
+  kinova::BaseImu imu;
+  imu.accel = Eigen::Vector3d(0.5, -0.25, -9.8);
+  imu.gyro = Eigen::Vector3d(0.01, 0.02, -0.03);
+  imu.valid = true;
+  builtin_interfaces::msg::Time stamp;
+  stamp.sec = 12;
+  const auto m = to_imu_msg(imu, stamp);
+  EXPECT_EQ(m.header.frame_id, "arm_base_link");
+  EXPECT_EQ(m.header.stamp.sec, 12);
+  EXPECT_EQ(m.orientation_covariance[0], -1.0);
+  EXPECT_DOUBLE_EQ(m.linear_acceleration.x, 0.5);
+  EXPECT_DOUBLE_EQ(m.linear_acceleration.y, -0.25);
+  EXPECT_DOUBLE_EQ(m.linear_acceleration.z, -9.8);
+  EXPECT_DOUBLE_EQ(m.angular_velocity.x, 0.01);
+  EXPECT_DOUBLE_EQ(m.angular_velocity.y, 0.02);
+  EXPECT_DOUBLE_EQ(m.angular_velocity.z, -0.03);
+}

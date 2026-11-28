@@ -47,4 +47,27 @@ joint_state_names(const std::string &urdf_xml,
   arm_joints.emplace_back(kGripperJoint);
   return arm_joints;
 }
+
+std::array<double, 4> base_in_mount(const std::string &urdf_xml) {
+  urdf::Model model;
+  if (!model.initString(urdf_xml))
+    throw std::runtime_error(std::string(kRobotDescriptionTopic) +
+                             " is not a parseable URDF");
+  auto link = model.getLink("arm_base_link");
+  if (!link)
+    throw std::runtime_error(std::string(kRobotDescriptionTopic) +
+                             " has no link 'arm_base_link'");
+  urdf::Rotation R; // identity; R = R_parent * R, walking up to arm_mount
+  while (link->name != "arm_mount") {
+    const auto j = link->parent_joint;
+    if (!j)
+      throw std::runtime_error(std::string(kRobotDescriptionTopic) +
+                               ": arm_base_link is not below 'arm_mount'");
+    R = j->parent_to_joint_origin_transform.rotation * R;
+    link = model.getLink(j->parent_link_name);
+  }
+  double x, y, z, w;
+  R.getQuaternion(x, y, z, w);
+  return {w, x, y, z};
+}
 } // namespace kinova_gen3_ros2

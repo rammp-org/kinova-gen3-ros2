@@ -299,4 +299,19 @@ to_gripper_state_msg(const kinova::interface::GripperState &g) {
   m.present = g.present;
   return m;
 }
+
+sensor_msgs::msg::Imu to_imu_msg(const kinova::BaseImu &imu,
+                                 const builtin_interfaces::msg::Time &stamp) {
+  sensor_msgs::msg::Imu m;
+  m.header.stamp = stamp;
+  m.header.frame_id = kBaseImuFrame;
+  m.orientation_covariance[0] = -1.0;
+  m.linear_acceleration.x = imu.accel.x();
+  m.linear_acceleration.y = imu.accel.y();
+  m.linear_acceleration.z = imu.accel.z();
+  m.angular_velocity.x = imu.gyro.x();
+  m.angular_velocity.y = imu.gyro.y();
+  m.angular_velocity.z = imu.gyro.z();
+  return m;
+}
 } // namespace kinova_gen3_ros2

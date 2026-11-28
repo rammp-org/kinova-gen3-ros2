@@ -1,5 +1,6 @@
 // The driver's model arrives on /arm/robot_description, not as a file.
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <memory>
 #include <stdexcept>
@@ -139,4 +140,26 @@ TEST_F(RobotDescriptionTest, OnlyADifferentModelIsReportedAsAChange) {
   spin_for(500ms);
   EXPECT_EQ(changes.load(), 2);
   ex.remove_node(node);
+}
+
+// arm_mount -> arm_base_link is the mount rotation; a link between them is
+// composed too.
+TEST(BaseInMount, ReadsTheMountRotation) {
+  const std::string urdf =
+      "<robot name='t'><link name='arm_mount'/><link name='mid'/>"
+      "<link name='arm_base_link'/>"
+      "<joint name='m' type='fixed'><parent link='arm_mount'/>"
+      "<child link='mid'/><origin rpy='0 0.5235987755982988 0'/></joint>"
+      "<joint name='b' type='fixed'><parent link='mid'/>"
+      "<child link='arm_base_link'/><origin rpy='0 0 0'/></joint></robot>";
+  const auto q = kinova_gen3_ros2::base_in_mount(urdf);
+  EXPECT_NEAR(q[0], std::cos(0.2617993877991494), 1e-9); // w: 30 deg about y
+  EXPECT_NEAR(q[1], 0.0, 1e-9);
+  EXPECT_NEAR(q[2], std::sin(0.2617993877991494), 1e-9);
+  EXPECT_NEAR(q[3], 0.0, 1e-9);
+}
+
+TEST(BaseInMount, AModelWithoutTheBaseIsRefused) {
+  EXPECT_THROW(kinova_gen3_ros2::base_in_mount(urdf_with("j")),
+               std::runtime_error);
 }

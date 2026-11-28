@@ -15,11 +15,13 @@ find_package(diagnostic_msgs REQUIRED)
 find_package(diagnostic_updater REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(urdf REQUIRED)
+find_package(rammp_orchestrator_interfaces REQUIRED)
+find_package(jsoncpp REQUIRED)
 
 add_library(message_mapping src/message_mapping.cpp)
 target_include_directories(message_mapping PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
-ament_target_dependencies(message_mapping rclcpp rammp_arm_interfaces trajectory_msgs)
+ament_target_dependencies(message_mapping rclcpp rammp_arm_interfaces trajectory_msgs sensor_msgs)
 target_link_libraries(message_mapping kinova_lowlevel::kinova_lowlevel)
 
 add_library(goal_router src/goal_router.cpp)
@@ -121,12 +123,19 @@ target_include_directories(stabilizer PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_link_libraries(stabilizer kinova_lowlevel::kinova_lowlevel)
 
+add_library(stabilization_server src/stabilization_server.cpp)
+target_include_directories(stabilization_server PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+ament_target_dependencies(stabilization_server
+  rclcpp rammp_orchestrator_interfaces diagnostic_msgs diagnostic_updater)
+target_link_libraries(stabilization_server stabilizer JsonCpp::JsonCpp)
+
 add_executable(kinova_gen3_node src/bringup_node.cpp)
 ament_target_dependencies(kinova_gen3_node rclcpp rclcpp_action rammp_arm_interfaces geometry_msgs)
 target_link_libraries(kinova_gen3_node
   ros2_backend robot_description planned_move_servers goal_router curobo_plan_client
   message_mapping arbitration_server stream_server gripper_server link_server
-  contact_server speed_scale_param kinova_lowlevel::kinova_lowlevel)
+  contact_server speed_scale_param stabilization_server kinova_lowlevel::kinova_lowlevel)
 option(KINOVA_ENABLE_KORTEX "Link the real KortexTransport path" OFF)
 if(NOT KINOVA_ENABLE_KORTEX)
   target_compile_definitions(kinova_gen3_node PRIVATE KINOVA_NO_KORTEX)
@@ -142,7 +151,7 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(message_mapping_test test/message_mapping_test.cpp)
   target_link_libraries(message_mapping_test message_mapping)
-  ament_target_dependencies(message_mapping_test rammp_arm_interfaces)
+  ament_target_dependencies(message_mapping_test rammp_arm_interfaces sensor_msgs)
 
   # Proves the two failures this tier exists to prevent: a cancel silently refused
   # under kEnforced, and an e-stop that cannot get past a busy arbiter.
@@ -232,7 +241,13 @@ if(BUILD_TESTING)
   ament_add_gtest(stabilizer_law_test test/stabilizer_law_test.cpp)
   target_link_libraries(stabilizer_law_test stabilizer)
   ament_add_gtest(stabilizer_test test/stabilizer_test.cpp)
+  target_include_directories(stabilizer_test PRIVATE test)
   target_link_libraries(stabilizer_test stabilizer)
+  ament_add_gtest(stabilization_server_test test/stabilization_server_test.cpp)
+  target_include_directories(stabilization_server_test PRIVATE test)
+  target_link_libraries(stabilization_server_test stabilization_server)
+  ament_target_dependencies(stabilization_server_test
+    rclcpp rammp_orchestrator_interfaces diagnostic_msgs)
 
   ament_add_gtest(robot_description_test test/robot_description_test.cpp)
   target_link_libraries(robot_description_test robot_description)

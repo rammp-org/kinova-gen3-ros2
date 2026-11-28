@@ -676,6 +676,7 @@ class ArmPanel(Node):
     def _lost(self, who) -> None:
         """Another owner (or a restart) took the arm. Stop first, then say so."""
         self._hold_keys_up()
+        self._drop_stream()
         self._stop_jog(time.monotonic())
         self._cancel_goal(_loss_text(who))
         self._say(None, "warn", _loss_text(who))
@@ -796,6 +797,17 @@ class ArmPanel(Node):
             )
             self._pub_twist.publish(TwistSetpoint(twist=tw, token=token))
 
+    def _drop_stream(self) -> None:
+        """Control was lost: forget our open stream, with no zero and no
+        close_stream. Its token is no longer ours (with arbitration off, a close
+        with it could close the new owner's stream). The arm halts the stream on
+        the loss, and the stream's own timeout_s backs that."""
+        if self._stream != "open":
+            return
+        self._jog.closing()  # as our own close: no latch; the key-up rule holds
+        self._jog.closed()
+        self._stream = "closed"
+
     def _publish_zero(self) -> None:
         self._publish((0.0,) * (7 if self._stream_ctrl.startswith("joint") else 6))
 
@@ -825,6 +837,8 @@ class ArmPanel(Node):
         ok = resp is not None and resp.accepted
         self._jog.opened(ok)
         self._stream = "open" if ok else "closed"
+        if ok and self._control.token != self._stream_token:
+            self._drop_stream()  # control was lost while it was opening
         if not ok:
             self._unlatch_if_no_key()
             if resp is not None and resp.error_code == -11:

@@ -181,6 +181,22 @@ def stop_latency(fake, t0, case, bound=BOUND):
     return lat
 
 
+def loss_stop(fake, t0, case, bound=BOUND):
+    """After a control loss at t0: motion ends within bound, by a zero (the arm's
+    stream close seen first) or by silence (the loss seen first: the panel drops
+    the stream, the arm halts it). Nothing moves after either."""
+    sps = [s for s in fake.snapshot() if s.topic != "/setpoint/gripper"]
+    assert any(nonzero(s) for s in sps if s.t < t0), "the jog never moved"
+    after = [s for s in sps if s.t >= t0]
+    zi = next((i for i, s in enumerate(after) if not nonzero(s)), len(after))
+    assert not any(nonzero(s) for s in after[zi:]), "moved after the zero"
+    moving = [s.t for s in after[:zi]]
+    lat = (after[zi].t if zi < len(after) else max(moving, default=t0)) - t0
+    print(f"LATENCY {case} {lat:.4f}")
+    assert lat <= bound, f"{case}: still moving {lat:.3f} s after the loss"
+    return lat
+
+
 def test_key_release_stops():
     async def main():
         async with rig() as (fake, panel, page):
@@ -268,13 +284,44 @@ def test_loss_stops_and_reports():
             fake.seize("x")
             await jogging
             await asyncio.sleep(0.3)
-            stop_latency(fake, t0, "control_loss")
+            loss_stop(fake, t0, "control_loss")
             await p.wait(
                 lambda m: m["t"] == "event" and m["text"] == "x took the arm",
                 what="loss event",
             )
             assert fake.count("acquire") == 1
             assert fake.owner == "x"
+
+    run(main())
+
+
+def test_loss_drops_stream_without_old_token():
+    """Once the panel sees the loss, the old token is not ours: no setpoint (not
+    even a zero) and no close_stream with it. The arm halts on the loss."""
+
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await p.jog(0.5)
+            old = fake.token
+            jogging = asyncio.ensure_future(p.jog(0.8))
+            await asyncio.sleep(0.2)
+            t0 = time.monotonic()
+            fake.seize("x", halt=False)  # the loss arrives before the stream's close
+            await p.wait(event_with("x took the arm"), since=t0, what="loss event")
+            t_loss = time.monotonic()
+            await jogging
+            await asyncio.sleep(1.5)  # past the idle close the old code ran
+            fake.close_stream()
+            await asyncio.sleep(0.3)
+            stale = [s for s in fake.snapshot() if s.token == old and s.t > t_loss]
+            assert (
+                not stale
+            ), f"{len(stale)} setpoints with the old token after the loss"
+            assert [s for s in fake.snapshot() if s.t > t0 + BOUND] == []
+            closes = [c for c in fake.snapshot("calls") if c.name == "close"]
+            assert not [c for c in closes if c.t >= t0], "close_stream after the loss"
+            assert fake.count("acquire") == 1
 
     run(main())
 
@@ -502,7 +549,7 @@ def test_loss_needs_key_up():
             await asyncio.sleep(0.5)
             fake.free()  # x lets go: the arm is unowned while the key is still down
             await holding
-            stop_latency(fake, t0, "loss_key_held")
+            loss_stop(fake, t0, "loss_key_held")
             assert fake.count("acquire") == 1  # no re-acquire on a held key
             await p.send({"t": "jog_stop"})
             t1 = time.monotonic()
@@ -1182,10 +1229,12 @@ def test_arm_restart_while_jogging():
             fake.restart()
             await wait_arm_back(p, t_ev)
             await holding  # the key stays down through the restart
-            after = [s for s in fake.snapshot() if s.t >= t0]
-            zi = next((i for i, s in enumerate(after) if not nonzero(s)), None)
-            assert zi is not None and after[zi].t <= t_ev, "no zero on the restart"
-            assert not any(nonzero(s) for s in after[zi:]), "moved after the zero"
+            # The old token died with the arm node: after the restart is seen,
+            # nothing more with it (no zeros, no close_stream).
+            old = [s for s in fake.snapshot() if s.t >= t0 and s.token != fake.token]
+            assert old and nonzero(old[0]), "the jog wasn't moving at the restart"
+            assert not [s for s in old if s.t > t_ev], "old-token setpoint after"
+            assert not [c for c in fake.snapshot("calls") if c.name == "close"]
             assert fake.count("acquire") == 1
             await p.send({"t": "jog_stop"})
             opens = fake.count("open")

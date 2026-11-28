@@ -178,10 +178,15 @@ class FakeArm(Node):
 
     # ---- what the tests do
 
-    def seize(self, owner):
-        """Another owner takes the arm: halt (close the stream), then a new grant."""
+    def seize(self, owner, halt=True):
+        """Another owner takes the arm: halt (close the stream), then a new grant.
+
+        halt=False leaves the stream open (close_stream() later), so the panel
+        sees the loss before the stream's close.
+        """
         with self._lock:
-            self._halt()
+            if halt:
+                self._halt()
             self.owner = owner
             self.token = os.urandom(16)
             self.generation += 1

@@ -335,3 +335,24 @@ def test_ws_origin_check(tmp_path):
             assert sum(1 for e in events if e[0] == "connect") == 3
 
     run(main())
+
+
+def test_tcp_reset_is_a_quiet_disconnect(tmp_path, caplog):
+    import socket
+
+    async def main():
+        async with running(tmp_path) as (port, events):
+            c = await connect(port)
+            await wait_for_event(events, "connect")
+            sock = c.writer.get_extra_info("socket")
+            sock.setsockopt(
+                socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+            )
+            c.writer.transport.abort()  # close with linger 0: the peer sees a RST
+            assert await wait_for_event(events, "disc", 2.0) in ("closed", "error")
+
+    with caplog.at_level("DEBUG", logger="kinova_gen3_panel.wsserver"):
+        run(main())
+    errors = [r for r in caplog.records if r.levelname in ("ERROR", "CRITICAL")]
+    assert not errors, [r.getMessage() for r in errors]
+    assert not [r for r in caplog.records if r.exc_info], "logged a traceback"

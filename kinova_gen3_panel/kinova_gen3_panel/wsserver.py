@@ -321,7 +321,8 @@ class PanelServer:
         except ProtocolError as e:
             await client._send(struct.pack(">H", e.code), 0x8)
             reason = "error"
-        except asyncio.IncompleteReadError:
+        except (asyncio.IncompleteReadError, ConnectionError):
+            # The page went away (closed, reset, broken pipe): not a fault.
             reason = client.reason or "closed"
         except Exception:
             if client.reason is None:

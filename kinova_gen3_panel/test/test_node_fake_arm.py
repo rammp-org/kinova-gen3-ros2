@@ -1103,6 +1103,47 @@ async def http_get(port, target):
     return int(head.split()[1]), body
 
 
+def test_arm_data_subscribed_only_with_a_page():
+    """The arm's 50 Hz data topics are read only while a page is connected:
+    with nobody to show them to they were nearly all of the panel's idle CPU."""
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import JointState
+
+    async def main():
+        async with rig() as (fake, panel, page):
+            pub = fake.create_publisher(
+                JointState, "/joint_states", qos_profile_sensor_data
+            )
+            msg = JointState(
+                name=[f"arm_joint_{i}" for i in range(1, 8)],
+                position=[0.1] * 7,
+                velocity=[0.0] * 7,
+                effort=[0.0] * 7,
+            )
+            topics = ("/joint_states", "/ee_state", "/gripper_state", "/diagnostics")
+
+            def subs():
+                return [panel.count_subscribers(t) for t in topics]
+
+            await wait_until(lambda: subs() == [0, 0, 0, 0], 2.0, "no subs idle")
+            for _ in range(2):  # and again after the last page left
+                p = await page()
+                await wait_until(lambda: subs() == [1, 1, 1, 1], 2.0, "subs")
+                t0 = time.monotonic()
+                while True:
+                    pub.publish(msg)
+                    if any(m["q"] for t, m in p.msgs if t > t0 and m["t"] == "state"):
+                        break
+                    assert time.monotonic() - t0 < 3.0, "no joint data on the page"
+                    await asyncio.sleep(0.02)
+                await p.close()
+                await wait_until(lambda: subs() == [0, 0, 0, 0], 2.0, "subs gone")
+                assert panel._q is None  # no stale data for the next page
+            fake.destroy_publisher(pub)
+
+    run(main())
+
+
 def test_installed_page_served():
     """The page from the installed share dir (the default static_root), as the
     image runs it: built with colcon --symlink-install, every file a symlink."""

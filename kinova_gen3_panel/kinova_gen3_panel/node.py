@@ -3,9 +3,13 @@
 Threading:
 - asyncio runs in the main thread: the HTTP/WebSocket server, every page
   message handler, and the 20 Hz state broadcast.
-- A MultiThreadedExecutor spins this node in a daemon thread: subscriptions,
-  service responses, the 50 Hz jog tick, the 10 Hz e-stop tick and the 10 Hz
-  housekeeping tick (each tick in its own MutuallyExclusive group).
+- A SingleThreadedExecutor spins this node in a daemon thread: subscriptions,
+  service responses, the 50 Hz jog tick (only while a stream is open or
+  opening), the 10 Hz e-stop tick and the 10 Hz housekeeping tick (only while
+  the panel holds control). Every callback takes self._lock and none blocks, so
+  more executor threads only queued on that lock and cost CPU at every wake.
+  Stops never wait for the executor: jog_stop, a disconnect and the deadman
+  tick run on the asyncio thread, and the stream's timeout_s backs a stall.
 - self._lock guards every state machine (JogStream, Control, EStop) and the
   stream/acquire/release bookkeeping. Each callback takes time.monotonic()
   inside the lock, so held() and tick() share one clock and never go backwards.
@@ -49,7 +53,7 @@ from rclpy.callback_groups import (
     MutuallyExclusiveCallbackGroup,
     ReentrantCallbackGroup,
 )
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import (
     DurabilityPolicy,
@@ -270,29 +274,8 @@ class ArmPanel(Node):
             callback_group=cb,
         )
         sub(EStopMsg, "/estop", self._on_estop_msg, ESTOP, callback_group=cb)
-        sensor = qos_profile_sensor_data
-        sub(
-            JointState,
-            "/joint_states",
-            self._on_joint_states,
-            sensor,
-            callback_group=cb,
-        )
-        sub(EeState, "/ee_state", self._on_ee_state, sensor, callback_group=cb)
-        sub(
-            GripperState,
-            "/gripper_state",
-            self._on_gripper_state,
-            sensor,
-            callback_group=cb,
-        )
-        sub(
-            DiagnosticArray,
-            "/diagnostics",
-            self._on_diagnostics,
-            sensor,
-            callback_group=cb,
-        )
+        self._cb = cb
+        self._sensor_subs = []  # the arm's data topics: see _sensors
         sub(String, "/arm/robot_description", self._on_urdf, LATCHED, callback_group=cb)
         sub(
             String,
@@ -301,9 +284,15 @@ class ArmPanel(Node):
             LATCHED,
             callback_group=cb,
         )
-        self.create_timer(0.02, self._jog_tick, MutuallyExclusiveCallbackGroup())
+        # Runs only while a stream is open or opening (see _tick): idle, nothing
+        # to send, and its 50 wakes a second were most of the idle CPU.
+        self._jog_timer = self.create_timer(
+            0.02, self._jog_tick, MutuallyExclusiveCallbackGroup()
+        )
         self.create_timer(0.1, self._estop_tick, MutuallyExclusiveCallbackGroup())
-        self.create_timer(0.1, self._housekeeping, MutuallyExclusiveCallbackGroup())
+        self._hk_timer = self.create_timer(
+            0.1, self._housekeeping, MutuallyExclusiveCallbackGroup()
+        )  # runs while the panel holds control (it only idle-releases)
         self.create_timer(self.p["discovery_period_s"], self._discover, cb)
 
     # ------------------------------------------------------------ lifecycle
@@ -318,7 +307,7 @@ class ArmPanel(Node):
             self._on_disconnect,
         )
         port = await self._server.start(self.p["host"], self.p["port"])
-        self._executor = MultiThreadedExecutor(num_threads=4)
+        self._executor = SingleThreadedExecutor()
         self._executor.add_node(self)
         self._spin = threading.Thread(target=self._executor.spin, daemon=True)
         self._spin.start()
@@ -415,6 +404,7 @@ class ArmPanel(Node):
 
     async def _on_connect(self, c) -> None:
         self._pages[c.id] = c
+        self._executor.create_task(self._sensors, True)
         self._discover()
         with self._lock:
             hello = self._hello(c.id)
@@ -439,6 +429,8 @@ class ArmPanel(Node):
 
     def _on_disconnect(self, c, reason) -> None:
         self._pages.pop(c.id, None)
+        if not self._pages:
+            self._executor.create_task(self._sensors, False)
         with self._lock:
             self._key_down.discard(c.id)
             self._need_key_up.discard(c.id)
@@ -449,6 +441,8 @@ class ArmPanel(Node):
         last_diag = time.monotonic()
         while True:
             await asyncio.sleep(0.05)
+            if not self._pages:
+                continue  # nobody to send it to
             now = time.monotonic()
             with self._lock:
                 state = self._state()
@@ -537,6 +531,8 @@ class ArmPanel(Node):
                 self._say(c.id, "warn", "ignored: no tool pose from /ee_state yet")
                 return
             self._jog.held(self._stream_key(m["target"]), values, now)
+            if not self._jog.active:
+                self._tick(now)  # opens the stream now; the timer is stopped
         # One tick exactly when the deadman expires, so a lost page stops on time
         # whatever the 50 Hz timer's phase. The timer still backs this up.
         if self._deadman_h:
@@ -660,6 +656,7 @@ class ArmPanel(Node):
                 )  # nobody controls: no false "another browser"
             return
         self._control.acquired(bytes(int(b) for b in resp.token), int(resp.generation))
+        self._hk_timer.reset()
         if cid is None:  # the browser left while we were acquiring
             self._begin_release("disconnect")
         elif then is not None and then[0] == cid:
@@ -778,6 +775,14 @@ class ArmPanel(Node):
             self._open_stream(step.controller)
         elif step.kind == "close":
             self._close_stream()
+        # The 50 Hz timer runs while JogStream or the arm's stream is not closed.
+        # With both closed a tick can only open, and only a held (which ticks
+        # at once in _on_jog) can make it do that.
+        run = self._jog.active or self._stream != "closed"
+        if run and self._jog_timer.is_canceled():
+            self._jog_timer.reset()
+        elif not run and not self._jog_timer.is_canceled():
+            self._jog_timer.cancel()
 
     def _publish(self, values) -> None:
         token = list(self._stream_token)
@@ -911,6 +916,9 @@ class ArmPanel(Node):
 
     def _housekeeping(self) -> None:
         with self._lock:
+            if not self._control.holding:
+                self._hk_timer.cancel()  # _on_acquired starts it again
+                return
             now = time.monotonic()
             busy = (
                 self._jog.active
@@ -1329,6 +1337,33 @@ class ArmPanel(Node):
         self._emit(None, {"t": "collision_model", "model": model})
 
     # ------------------------------------------------------------ arm data
+
+    def _sensors(self, on) -> None:
+        """Subscribe to the arm's data topics while a page is connected (on the
+        executor thread, in order). Only pages read them, and at ~150 messages a
+        second they were nearly all of the panel's CPU with nobody watching."""
+        if on == bool(self._sensor_subs):
+            return
+        if not on:
+            for s in self._sensor_subs:
+                self.destroy_subscription(s)
+            self._sensor_subs = []
+            with self._lock:  # the next page must not see this page's last data
+                self._q = self._qd = self._tau = None
+                self._ee = self._ee_quat = self._gripper = None
+                self._diag = {}
+            return
+        self._sensor_subs = [
+            self.create_subscription(
+                t, name, fn, qos_profile_sensor_data, callback_group=self._cb
+            )
+            for t, name, fn in (
+                (JointState, "/joint_states", self._on_joint_states),
+                (EeState, "/ee_state", self._on_ee_state),
+                (GripperState, "/gripper_state", self._on_gripper_state),
+                (DiagnosticArray, "/diagnostics", self._on_diagnostics),
+            )
+        ]
 
     def _on_joint_states(self, m) -> None:
         idx = {n: i for i, n in enumerate(m.name)}

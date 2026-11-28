@@ -618,8 +618,8 @@ def state_where(pred):
 
 
 async def planned(fake, p):
-    """Turn on the planned-move actions and wait until the page sees them."""
-    fake.add_planned_moves()
+    """Start cuRobo's server and wait until the page sees planned moves."""
+    fake.add_curobo()
     await p.wait(
         lambda m: (
             m["t"] in ("features", "hello") and m["features"]["planned_moves"]["ok"]
@@ -853,6 +853,8 @@ def test_goal_busy_blocks_idle_release():
             await p.send(GOAL)
             await p.wait(goal_phase("done"), timeout=4.0, since=t0, what="done")
             assert fake.count("release") == 0
+            await asyncio.sleep(0.7)  # the idle clock restarts when the goal ends
+            assert fake.count("release") == 0
             await wait_until(lambda: fake.count("release") == 1, 3.0, "idle release")
 
     run(main())
@@ -1039,7 +1041,7 @@ def test_presets_listed():
         async with rig() as (fake, panel, page):
             p = await page()
             assert p.of("hello")[0]["presets"] == ["home", "rest"]
-            fake.add_planned_moves()
+            fake.add_curobo()
             h = await p.wait(
                 lambda m: m["t"] == "hello" and "pour" in m["presets"],
                 timeout=4.0,
@@ -1068,5 +1070,233 @@ def test_diag_table_at_1hz():
             st = p.of("state")[-1]
             assert st["link"] == {"level": 0, "message": "cyclic at 1 kHz"}
             assert st["contact"]["profile"] == "default"
+
+    run(main())
+
+
+# ---------------------------------------------------------------- 6b review fixes
+
+
+def test_planned_moves_needs_curobo_server():
+    """The arm node's own cuRobo client must not light planned moves up."""
+
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await asyncio.sleep(1.5)  # past a discovery period
+            names = {n for n, _ in panel.get_service_names_and_types()}
+            assert "/rammp_curobo/plan_to_joints/_action/send_goal" in names
+            assert not panel._features["planned_moves"]["ok"]
+            await p.send(GOAL)
+            await p.wait(event_with("cuRobo isn't running."), what="refusal")
+            assert fake.goals() == [] and fake.count("acquire") == 0
+            fake.add_curobo()
+            await p.wait(
+                lambda m: m["t"] == "features" and m["features"]["planned_moves"]["ok"],
+                timeout=3.0,
+                what="planned moves on",
+            )
+
+    run(main())
+
+
+async def wait_arm_back(p, since):
+    await p.wait(
+        lambda m: m["t"] == "features" and m["features"]["arm"]["ok"],
+        timeout=4.0,
+        since=since,
+        what="arm back",
+    )
+
+
+def test_arm_restart_while_jogging():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await p.jog(1.0)
+            holding = asyncio.ensure_future(p.jog(4.0))
+            await asyncio.sleep(0.2)
+            t0 = time.monotonic()
+            fake.vanish()
+            await p.wait(
+                event_with("The arm node restarted"), timeout=4.0, since=t0, what="R11"
+            )
+            t_ev = time.monotonic()
+            fake.restart()
+            await wait_arm_back(p, t_ev)
+            await holding  # the key stays down through the restart
+            after = [s for s in fake.snapshot() if s.t >= t0]
+            zi = next((i for i, s in enumerate(after) if not nonzero(s)), None)
+            assert zi is not None and after[zi].t <= t_ev, "no zero on the restart"
+            assert not any(nonzero(s) for s in after[zi:]), "moved after the zero"
+            assert fake.count("acquire") == 1
+            await p.send({"t": "jog_stop"})
+            opens = fake.count("open")
+            t1 = time.monotonic()
+            await p.jog(0.6)
+            assert fake.count("acquire") == 2 and fake.generation == 1
+            assert fake.count("open") == opens + 1
+            moved = [s for s in fake.snapshot() if s.t > t1 and nonzero(s)]
+            assert moved and {s.token for s in moved} == {fake.token}
+
+    run(main())
+
+
+def test_arm_restart_mid_goal():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await planned(fake, p)
+            fake.goal_duration_s = 10.0
+            await p.send(GOAL)
+            await p.wait(goal_phase("executing"), what="executing")
+            t0 = time.monotonic()
+            fake.vanish()
+            await p.wait(event_with("The arm node restarted"), timeout=4.0, since=t0)
+            done = await p.wait(goal_phase("done"), timeout=5.0, since=t0)
+            assert done["goal"]["status"] in ("canceled", "failed")
+            assert fake.count("cancel") == 1
+            t1 = time.monotonic()
+            fake.restart()
+            await wait_arm_back(p, t1)
+            fake.goal_duration_s = 0.3
+            t2 = time.monotonic()
+            await p.send(GOAL)
+            ok = await p.wait(
+                state_where(
+                    lambda m: m["goal"]
+                    and m["goal"]["status"] == "succeeded"
+                    and m["goal"]["phase"] == "done"
+                ),
+                timeout=4.0,
+                since=t2,
+                what="goal after the restart",
+            )
+            assert ok and fake.count("acquire") == 2 and fake.generation == 1
+
+    run(main())
+
+
+def test_shutdown_mid_goal_cancels_then_releases():
+    seen = {}
+
+    async def main():
+        async with rig() as (fake, panel, page):
+            seen["fake"] = fake
+            p = await page()
+            await planned(fake, p)
+            fake.goal_duration_s = 20.0
+            fake.cancel_delay_s = 3.0  # slower than the plain release wait
+            await p.send(GOAL)
+            await p.wait(goal_phase("executing"), what="executing")
+        # leaving the rig stops the panel while the goal runs
+
+    run(main())
+    fake = seen["fake"]
+    assert fake.count("cancel") == 1
+    names = fake.call_names()
+    assert "release" in names and names.index("cancel") < names.index("release")
+
+
+def test_cancel_timeout_releases_control():
+    async def main():
+        async with rig(idle_release_s=30.0) as (fake, panel, page):
+            p = await page()
+            await planned(fake, p)
+            fake.goal_duration_s = 20.0
+            fake.cancel_delay_s = 30.0  # the arm never confirms the cancel
+            await p.send(GOAL)
+            await p.wait(goal_phase("executing"), what="executing")
+            t0 = time.monotonic()
+            await p.send({"t": "cancel_goal"})
+            done = await p.wait(goal_phase("done"), timeout=6.0, since=t0)
+            assert done["goal"]["status"] == "failed"
+            assert "no result after the cancel" in done["goal"]["text"]
+            # Releasing halts whatever the arm may still be running (not idle).
+            await wait_until(lambda: fake.count("release") == 1, 1.0, "release")
+
+    run(main())
+
+
+def test_curobo_drop_mid_goal_cancels():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await planned(fake, p)
+            fake.goal_duration_s = 10.0
+            fake.cancel_delay_s = 30.0  # only the cancel request is checked here
+            await p.send(GOAL)
+            await p.wait(goal_phase("executing"), what="executing")
+            t0 = time.monotonic()
+            fake.remove_curobo()
+            done = await p.wait(goal_phase("done"), timeout=4.0, since=t0)
+            assert done["goal"]["status"] == "failed"
+            assert "went away" in done["goal"]["text"]
+            assert fake.count("cancel") == 1
+
+    run(main())
+
+
+def test_rejected_goal_text():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await planned(fake, p)
+            fake.reject_goals = True
+            await p.send(GOAL)
+            done = await p.wait(goal_phase("done"), what="rejected")
+            assert done["goal"]["status"] == "rejected"
+            assert done["goal"]["text"] == "the arm rejected the goal"
+
+    run(main())
+
+
+def test_recover_refused_while_moving():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            fake.add_trigger("/recover_joint_limits")
+            fake.add_curobo()
+            await p.wait(
+                lambda m: m["t"] == "features"
+                and m["features"]["recover_joint_limits"]["ok"]
+                and m["features"]["planned_moves"]["ok"],
+                timeout=4.0,
+            )
+            await p.jog(0.4)
+            await p.send({"t": "recover_joint_limits"})
+            await p.wait(event_with("Stop jogging first"), what="jog refusal")
+            await p.send({"t": "jog_stop"})
+            await wait_until(lambda: fake.stream == "", 3.0, "stream closed")
+            await asyncio.sleep(0.1)
+            fake.goal_duration_s = 5.0
+            await p.send(GOAL)
+            await p.wait(goal_phase("executing"), what="executing")
+            await p.send({"t": "recover_joint_limits"})
+            await p.wait(
+                event_with("planned move is already running"), what="goal refusal"
+            )
+            await p.send({"t": "estop"})
+            await asyncio.sleep(0.2)
+            await p.send({"t": "recover_joint_limits"})
+            await p.wait(event_with("e-stop is engaged"), what="e-stop refusal")
+            assert fake.count("/recover_joint_limits") == 0
+
+    run(main())
+
+
+def test_urdf_too_large_ignored(tmp_path):
+    share, share_of = fake_shares(tmp_path)
+
+    async def main():
+        async with rig(share_of=share_of) as (fake, panel, page):
+            p = await page()
+            fake.publish_latched("/arm/robot_description", urdf_with(share))
+            await p.wait(lambda m: m["t"] == "hello" and m["urdf"], what="urdf")
+            t0 = time.monotonic()
+            fake.publish_latched("/arm/robot_description", "<robot/>" + " " * (2 << 20))
+            await p.wait(event_with("too large"), timeout=4.0, since=t0)
+            assert [h["urdf"] for h in p.of("hello")][-1].startswith('<robot name="r">')
+            assert len(p.of("hello")) == 2
 
     run(main())

@@ -71,6 +71,8 @@ OWNER = "arm_panel"
 ARM_JOINTS = [f"arm_joint_{i}" for i in range(1, 8)]
 PRESETS = ["home", "rest"]
 CALL_TIMEOUT_S = 2.0
+CUROBO_PLAN = "/rammp_curobo/plan_to_joints"
+MAX_URDF = 2 << 20  # bytes
 LATCHED = QoSProfile(
     depth=1,
     reliability=ReliabilityPolicy.RELIABLE,
@@ -330,8 +332,13 @@ class ArmPanel(Node):
             self._bcast.cancel()
         await self._server.stop()  # disconnects every page: the controller's releases
         with self._lock:
+            # A running goal is cancelled first, and the release waits for it:
+            # allow the send and cancel bounds too.
+            wait = (
+                CALL_TIMEOUT_S + 0.5 + (3 * CALL_TIMEOUT_S if self._goal_active else 0)
+            )
             self._begin_release("shutdown")
-        end = time.monotonic() + CALL_TIMEOUT_S + 0.5
+        end = time.monotonic() + wait
         while time.monotonic() < end:
             with self._lock:
                 if self._releasing is None:
@@ -682,6 +689,7 @@ class ArmPanel(Node):
                 "disconnect": "the controlling browser left",
                 "idle": "idle release",
                 "shutdown": "the panel is shutting down",
+                "cancel timeout": "the arm didn't confirm a cancel",
             }.get(why, "control released")
         )
         self._advance_release()
@@ -711,6 +719,7 @@ class ArmPanel(Node):
         text = {
             "idle": f"Released control after {self.p['idle_release_s']:g} s idle",
             "disconnect": "Released control: the controlling browser left",
+            "cancel timeout": "Released control: the arm didn't confirm a cancel",
         }.get(why, "Released control")
         self._say(None, "info", text)
         if resp is None or not resp.released:
@@ -904,6 +913,10 @@ class ArmPanel(Node):
             services.discard(name)
             if ready:
                 services.add(name)
+        # The arm node is always a client of cuRobo's plan_to_joints, so its names
+        # exist with cuRobo down. Only an action server publishes the status topic.
+        if not self.count_publishers(CUROBO_PLAN + "/_action/status"):
+            services.discard(CUROBO_PLAN + "/_action/send_goal")
         topics = {
             n for n, _ in self.get_topic_names_and_types() if self.count_publishers(n)
         }
@@ -924,7 +937,8 @@ class ArmPanel(Node):
                     self._lost(who)
             if was_planned and not planned:
                 self._presets_fetch = ""
-                if self._goal_active:  # its result can no longer arrive
+                if self._goal_active:  # its result may never arrive
+                    self._cancel_goal("the planned-move server went away")
                     self._finish_goal("failed", "The planned-move server went away")
         self._emit(None, {"t": "features", "features": f})
 
@@ -1008,6 +1022,12 @@ class ArmPanel(Node):
             if not f.get("ok"):
                 self._say(c.id, "warn", f.get("why") or "Not available")
                 return
+            if self._stopped(c):
+                return
+            why = self._motion_refusal()
+            if why:
+                self._say(c.id, "warn", why)
+                return
             # It moves the arm, so it takes control first like any motion.
             self._command(
                 c,
@@ -1035,14 +1055,14 @@ class ArmPanel(Node):
         self._presets_fetch = "fetching"
 
         def done(resp, err):
-            if resp is None or not resp.values:
+            if resp is None:
                 self._presets_fetch = ""  # the next discovery asks again
                 return
-            self._presets_fetch = "done"
-            v = resp.values[0]
+            self._presets_fetch = "done"  # no values: home and rest only
+            v = resp.values[0] if resp.values else None
             names = (
                 list(v.string_array_value)
-                if v.type == ParameterType.PARAMETER_STRING_ARRAY
+                if v is not None and v.type == ParameterType.PARAMETER_STRING_ARRAY
                 else []
             )
             presets = list(dict.fromkeys(PRESETS + names))  # home, rest always
@@ -1059,6 +1079,10 @@ class ArmPanel(Node):
         f = self._features.get("planned_moves", {})
         if not f.get("ok"):
             return f.get("why") or "Planned moves aren't available"
+        return self._motion_refusal()
+
+    def _motion_refusal(self) -> str:
+        """Why a command that moves the arm can't start now, or ""."""
         if self._goal_active:
             return "A planned move is already running; cancel it first"
         if self._jog.active or self._stream != "closed":
@@ -1149,7 +1173,10 @@ class ArmPanel(Node):
                     h.cancel_goal_async()  # accepted after we gave up on it
                 return
             if h is None or not h.accepted:
-                self._finish_goal("rejected", f"send_goal failed: {exc}" if exc else "")
+                self._finish_goal(
+                    "rejected",
+                    f"send_goal failed: {exc}" if exc else "the arm rejected the goal",
+                )
                 return
             self._goal_handle = h
             if self._goal["phase"] == "sending":
@@ -1199,6 +1226,7 @@ class ArmPanel(Node):
         self._goal_active = False
         self._goal_handle = None
         self._goal.update(phase="done", status=status, text=text)
+        self._control.touch(time.monotonic())  # idle counts from the goal's end
         level = {"succeeded": "info", "canceled": "warn"}.get(status, "error")
         self._say(None, level, f"Planned move {status}" + (f": {text}" if text else ""))
         self._advance_release()
@@ -1241,6 +1269,8 @@ class ArmPanel(Node):
     def _goal_cancel_timeout(self, seq) -> None:
         if self._live(seq):
             self._finish_goal("failed", "no result after the cancel")
+            # It may still be running: releasing control makes the arm halt it.
+            self._begin_release("cancel timeout")
 
     def _later(self, delay, fn, *args) -> None:
         """fn(*args) under the lock after delay, on the asyncio loop. Any thread."""
@@ -1254,6 +1284,9 @@ class ArmPanel(Node):
     # ------------------------------------------------------------ URDF, collision model
 
     def _on_urdf(self, m) -> None:
+        if len(m.data) > MAX_URDF:
+            self._say(None, "warn", f"URDF ignored: too large ({len(m.data)} bytes)")
+            return
         shares = meshes.known_shares(m.data, self._share_of)
         urdf = meshes.rewrite_urls(m.data, self._share_of)
         with self._lock:

@@ -221,3 +221,19 @@ def test_collision_model_empty_lists():
 def test_collision_model_bad_is_none(text):
     m, why = collision_model(text)
     assert m is None and why
+
+
+def test_collision_model_layer_must_be_a_string():
+    bad = {**CM, "world": [{**CM["world"][0], "layer": 3}]}
+    assert collision_model(json.dumps(bad))[0] is None
+    absent = {
+        **CM,
+        "world": [{k: v for k, v in CM["world"][0].items() if k != "layer"}],
+    }
+    assert collision_model(json.dumps(absent))[0]["world"][0]["layer"] == ""
+
+
+def test_collision_model_size_cap():
+    big = {**CM, "world_name": "x" * (512 * 1024)}
+    m, why = collision_model(json.dumps(big))
+    assert m is None and "too large" in why

@@ -4,8 +4,9 @@ Serves the arm node's control and stream services, publishes the latched
 /control_status and /stream_status, and records every /setpoint/* and /estop
 message with its time.monotonic() arrival time. Also: the global_speed_scale and
 preset_names parameters (its own parameter services), /diagnostics, the
-contact-threshold service, and on request the planned-move actions, the URDF and
-cuRobo's collision model.
+contact-threshold service and the planned-move actions. Like the real arm node it
+is always a client of cuRobo's plan_to_joints; cuRobo's server, the URDF and the
+collision model come on request. vanish()/restart() simulate an arm node restart.
 """
 
 import os
@@ -31,7 +32,7 @@ from rammp_arm_interfaces.srv import (
 from rammp_common_interfaces.msg import ControlStatus, EStop
 from rammp_common_interfaces.srv import AcquireControl, ReleaseControl
 from rcl_interfaces.msg import SetParametersResult
-from rclpy.action import ActionServer, CancelResponse
+from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
@@ -92,6 +93,10 @@ class FakeArm(Node):
         self.contact_refusal = ""  # refuse /set_contact_thresholds with this text
         self.goal_duration_s = 1.0
         self.goal_error = (0, "")  # (error_code, error_string) of the next goals
+        self.cancel_delay_s = 0.0  # honour a cancel this late
+        self.reject_goals = False
+        self._arm_srvs = []
+        self._curobo = None
         self._latched = {}  # topic -> publisher, created on first publish
         self._cb = ReentrantCallbackGroup()
 
@@ -101,12 +106,7 @@ class FakeArm(Node):
         self._stream_pub = self.create_publisher(
             StreamStatus, "/stream_status", LATCHED
         )
-        self.create_service(AcquireControl, "/acquire_control", self._acquire)
-        self.create_service(ReleaseControl, "/release_control", self._release)
-        self.create_service(OpenStream, "/open_stream", self._open)
-        self.create_service(CloseStream, "/close_stream", self._close)
-        self.create_service(Trigger, "/clear_faults", self._trigger("clear_faults"))
-        self.create_service(ListControllers, "/list_controllers", self._list)
+        self._serve()
         self.create_subscription(
             JointSetpoint, "/setpoint/joint_velocity", self._on_joint, SETPOINT
         )
@@ -117,16 +117,50 @@ class FakeArm(Node):
             GripperSetpoint, "/setpoint/gripper", self._on_gripper, SETPOINT
         )
         self.create_subscription(EStop, "/estop", self._on_estop, ESTOP)
-        self.create_service(
-            SetContactThresholds, "/set_contact_thresholds", self._set_contact
-        )
         self.declare_parameter("global_speed_scale", 1.0)
         self.declare_parameter("preset_names", ["pour"])  # home, rest are implied
         self.add_on_set_parameters_callback(self._on_set_params)
         self._diag_pub = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
         self.create_timer(0.1, self._publish_diag)
+        for t, name in (
+            (GoToPreset, "/go_to_preset"),
+            (GoToJointConfig, "/go_to_joint_config"),
+            (GoToEEPose, "/go_to_ee_pose"),
+        ):
+            self._actions.append(self._action_server(t, name))
+        # The real arm node always holds this client (its cuRobo plan client), so
+        # the action's service names exist even with cuRobo down.
+        self._curobo_client = ActionClient(
+            self, GoToJointConfig, "/rammp_curobo/plan_to_joints"
+        )
         self._publish_status()
         self._publish_stream()
+
+    def _serve(self):
+        self._arm_srvs = [
+            self.create_service(AcquireControl, "/acquire_control", self._acquire),
+            self.create_service(ReleaseControl, "/release_control", self._release),
+            self.create_service(OpenStream, "/open_stream", self._open),
+            self.create_service(CloseStream, "/close_stream", self._close),
+            self.create_service(
+                Trigger, "/clear_faults", self._trigger("clear_faults")
+            ),
+            self.create_service(ListControllers, "/list_controllers", self._list),
+            self.create_service(
+                SetContactThresholds, "/set_contact_thresholds", self._set_contact
+            ),
+        ]
+
+    def _action_server(self, t, name):
+        return ActionServer(
+            self,
+            t,
+            name,
+            self._executor_for(t, name),
+            goal_callback=self._on_goal,
+            cancel_callback=self._on_cancel,
+            callback_group=self._cb,
+        )
 
     # ---- what the tests read
 
@@ -164,28 +198,40 @@ class FakeArm(Node):
     def add_trigger(self, name):
         self._extra.append(self.create_service(Trigger, name, self._trigger(name)))
 
-    def add_planned_moves(self):
-        """The arm node's planned-move actions, plus a cuRobo action for discovery."""
-        for t, name in (
-            (GoToPreset, "/go_to_preset"),
-            (GoToJointConfig, "/go_to_joint_config"),
-            (GoToEEPose, "/go_to_ee_pose"),
-            (GoToJointConfig, "/rammp_curobo/plan_to_joints"),
-        ):
-            self._actions.append(
-                ActionServer(
-                    self,
-                    t,
-                    name,
-                    self._executor_for(t, name),
-                    cancel_callback=self._on_cancel,
-                    callback_group=self._cb,
-                )
-            )
+    def add_curobo(self):
+        """cuRobo's plan_to_joints server (the planned-move feature needs it)."""
+        self._curobo = self._action_server(
+            GoToJointConfig, "/rammp_curobo/plan_to_joints"
+        )
+
+    def remove_curobo(self):
+        self._curobo.destroy()
+        self._curobo = None
+
+    def vanish(self):
+        """The arm node's control services go away (a crash), setpoint subs stay."""
+        for srv in self._arm_srvs:
+            self.destroy_service(srv)
+        self._arm_srvs = []
+
+    def restart(self):
+        """The arm node is back: services again, its generation counter from 0."""
+        with self._lock:
+            self.generation = 0
+            self.owner = ""
+            self.token = bytes(16)
+            self.stream = ""
+            self.estopped = False
+            self._engaged.clear()
+        self._serve()
+        self._publish_status()
+        self._publish_stream()
 
     def destroy_node(self):
-        for a in self._actions:  # destroy_node leaves action servers in the graph
-            a.destroy()
+        # destroy_node leaves action servers and clients in the graph
+        for a in self._actions + [self._curobo, self._curobo_client]:
+            if a is not None:
+                a.destroy()
         super().destroy_node()
 
     def publish_latched(self, topic, text):
@@ -316,6 +362,9 @@ class FakeArm(Node):
                     self.speed_scale = p.value
         return SetParametersResult(successful=True)
 
+    def _on_goal(self, goal):
+        return GoalResponse.REJECT if self.reject_goals else GoalResponse.ACCEPT
+
     def _on_cancel(self, handle):
         with self._lock:
             self._record("cancel", None)
@@ -325,7 +374,8 @@ class FakeArm(Node):
         def execute(handle):
             with self._lock:
                 self._record("goal:" + name, handle.request)
-                authorized = bytes(handle.request.token) == self.token and self.owner
+                token = bytes(handle.request.token)
+                authorized = token == self.token and self.owner
                 duration, (code, text) = self.goal_duration_s, self.goal_error
             result = action.Result()
             if not authorized:
@@ -335,11 +385,18 @@ class FakeArm(Node):
             fb = action.Feedback(phase="planning", planner_state="searching")
             handle.publish_feedback(fb)
             end = time.monotonic() + duration
+            asked = None
             while time.monotonic() < end:
-                if handle.is_cancel_requested:
-                    handle.canceled()
-                    result.error_code, result.error_string = -6, "canceled"
+                if self.token != token:  # released or taken: the arm halts the goal
+                    handle.abort()
+                    result.error_code, result.error_string = -9, "halted"
                     return result
+                if handle.is_cancel_requested:
+                    asked = asked or time.monotonic()
+                    if time.monotonic() - asked >= self.cancel_delay_s:
+                        handle.canceled()
+                        result.error_code, result.error_string = -6, "canceled"
+                        return result
                 left = (end - time.monotonic()) / duration
                 handle.publish_feedback(
                     action.Feedback(phase="executing", fraction_complete=1.0 - left)

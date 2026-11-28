@@ -180,8 +180,13 @@ def _obj(v, k):
     return v
 
 
+MAX_COLLISION_MODEL = 512 * 1024  # characters
+
+
 def collision_model(text: str) -> Tuple[Optional[dict], str]:
     """cuRobo's ~/collision_model JSON, checked so the page can draw it, or None."""
+    if len(text) > MAX_COLLISION_MODEL:
+        return None, f"too large ({len(text)} bytes)"
     try:
         m = json.loads(text, parse_constant=_reject_constant)
         if not isinstance(m, dict):
@@ -213,7 +218,7 @@ def collision_model(text: str) -> Tuple[Optional[dict], str]:
             out["world"].append(
                 {
                     "name": _str(w, "name"),
-                    "layer": w.get("layer", ""),
+                    "layer": _str({"layer": w.get("layer", "")}, "layer"),
                     "type": _str(w, "type"),
                     "dims": _vec(w.get("dims"), 3, "dims"),
                     "pose": _vec(w.get("pose"), 7, "pose"),

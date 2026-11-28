@@ -1,0 +1,140 @@
+"""Page -> node message validation. No ROS imports.
+
+parse(text) returns a new dict holding only the known fields (plus "force",
+default False, on every message), or None. check(text) also says why not.
+"""
+
+import json
+import math
+from typing import Optional, Tuple
+
+from .modes import MODES
+
+_EE_AXES = ("x", "y", "z", "roll", "pitch", "yaw")
+
+
+class _Bad(Exception):
+    pass
+
+
+def _reject_constant(name):
+    raise _Bad(f"{name} is not a number")
+
+
+def _num(m, k, lo, hi, lo_open=False):
+    v = m.get(k)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise _Bad(f"{k} must be a number")
+    v = float(v)
+    if not math.isfinite(v) or v > hi or v < lo or (lo_open and v == lo):
+        raise _Bad(f"{k} out of range")
+    return v
+
+
+def _int(m, k, values):
+    v = m.get(k)
+    if isinstance(v, bool) or not isinstance(v, int) or v not in values:
+        raise _Bad(f"{k} must be one of {list(values)}")
+    return v
+
+
+def _enum(m, k, values, default=None):
+    v = m.get(k, default)
+    if not isinstance(v, str) or v not in values:
+        raise _Bad(f"{k} must be one of {list(values)}")
+    return v
+
+
+def _vec(v, n, k):
+    if not isinstance(v, list) or len(v) != n:
+        raise _Bad(f"{k} must be {n} numbers")
+    return [_num({k: c}, k, -math.inf, math.inf) for c in v]
+
+
+def _empty(m):
+    return {}
+
+
+def _jog(m):
+    target = _enum(m, "target", ("joint", "ee"))
+    axis = (
+        _int(m, "axis", range(7)) if target == "joint" else _enum(m, "axis", _EE_AXES)
+    )
+    return {
+        "target": target,
+        "axis": axis,
+        "dir": _int(m, "dir", (-1, 1)),
+        "frame": _enum(m, "frame", ("mount", "tool")),
+    }
+
+
+def _goal(m):
+    kind = _enum(m, "kind", ("preset", "joints", "pose"))
+    out = {
+        "kind": kind,
+        "hold": _enum(m, "hold", ("none", "level", "fixed"), "none"),
+        "speed": _num(m, "speed", 0.0, 1.0, lo_open=True),
+    }
+    if kind == "preset":
+        name = m.get("name")
+        if not isinstance(name, str) or not name:
+            raise _Bad("name must be a preset name")
+        out["name"] = name
+    elif kind == "joints":
+        out["joints"] = _vec(m.get("joints"), 7, "joints")
+    else:
+        p = m.get("pose")
+        if not isinstance(p, dict):
+            raise _Bad("pose must be {xyz, quat_xyzw}")
+        q = _vec(p.get("quat_xyzw"), 4, "quat_xyzw")
+        if math.sqrt(sum(c * c for c in q)) < 1e-6:
+            raise _Bad("quat_xyzw is zero")
+        out["pose"] = {"xyz": _vec(p.get("xyz"), 3, "xyz"), "quat_xyzw": q}
+    return out
+
+
+_FIELDS = {
+    "jog": _jog,
+    "jog_stop": _empty,
+    "jog_speed": lambda m: {"frac": _num(m, "frac", 0.0, 1.0)},
+    "mode": lambda m: {"mode": _enum(m, "mode", MODES)},
+    "estop": _empty,
+    "estop_release": _empty,
+    "take_control": _empty,
+    "release": _empty,
+    "takeover": _empty,
+    "speed_scale": lambda m: {"value": _num(m, "value", 0.0, 1.0, lo_open=True)},
+    "contact_profile": lambda m: {
+        "profile": _enum(m, "profile", ("sensitive", "default", "loose"))
+    },
+    "gripper": lambda m: {"position": _num(m, "position", 0.0, 1.0)},
+    "clear_faults": _empty,
+    "recover_joint_limits": _empty,
+    "goal": _goal,
+    "cancel_goal": _empty,
+}
+
+TYPES = tuple(_FIELDS)
+
+
+def check(text: str) -> Tuple[Optional[dict], str]:
+    try:
+        m = json.loads(text, parse_constant=_reject_constant)
+        if not isinstance(m, dict):
+            raise _Bad("not a JSON object")
+        t = m.get("t")
+        if not isinstance(t, str) or t not in _FIELDS:
+            raise _Bad(f"unknown message {t!r}")
+        force = m.get("force", False)
+        if not isinstance(force, bool):
+            raise _Bad("force must be true or false")
+        out = {"t": t, **_FIELDS[t](m), "force": force}
+    except _Bad as e:
+        return None, str(e)
+    except (ValueError, RecursionError):
+        return None, "not JSON"
+    return out, ""
+
+
+def parse(text: str) -> Optional[dict]:
+    return check(text)[0]

@@ -89,12 +89,13 @@ itself when free. **Picked (b)** (Swapnil). It needs no orchestrator change.
 ### Arm node: publish the IMU (kinova-gen3-ros2)
 
 - `/arm/base_imu` (`sensor_msgs/Imu`, best-effort), at ~200 Hz, `frame_id` the arm's base
-  link, orientation marked unknown (covariance[0] = -1). Useful on its own (logging,
+  link, orientation marked unknown (covariance\[0\] = -1). Useful on its own (logging,
   tuning) and for the stabilizer's bias check.
 
 ### The stabilizer (kinova-gen3-ros2, inside the arm node, C++)
 
 **Runs when** all of these hold:
+
 - the `stabilize_when_holding` parameter is true (default true, my call);
 - the orchestrator's world state says something is held: `gripper.holding` is not null,
   any object (Swapnil; no allow-list), read by polling
@@ -124,6 +125,7 @@ disarms it until the next normal release. So it never starts moving on its own r
 after a stop. (My call, from the builder check.)
 
 **The law** (April's, on a pose stream):
+
 - On start, record the gripper's current position (held for the whole session) and which
   tool-frame direction currently points opposite to the low-passed acceleration
   ("object up"). Recording it means the grasp doesn't matter; April hard-coded tool Y.

@@ -1,0 +1,8 @@
+/* Local replacement for the Google Fonts link in ax/tokens.css (TTFs from alex-style-guide, OFL). */
+@font-face { font-family: 'Roboto'; font-weight: 400; font-style: normal; font-display: swap; src: url('Roboto-400.ttf') format('truetype'); }
+@font-face { font-family: 'Roboto'; font-weight: 500; font-style: normal; font-display: swap; src: url('Roboto-500.ttf') format('truetype'); }
+@font-face { font-family: 'Roboto'; font-weight: 700; font-style: normal; font-display: swap; src: url('Roboto-700.ttf') format('truetype'); }
+@font-face { font-family: 'Roboto Condensed'; font-weight: 500; font-style: normal; font-display: swap; src: url('RobotoCondensed-500.ttf') format('truetype'); }
+@font-face { font-family: 'Roboto Condensed'; font-weight: 700; font-style: normal; font-display: swap; src: url('RobotoCondensed-700.ttf') format('truetype'); }
+@font-face { font-family: 'Roboto Mono'; font-weight: 400; font-style: normal; font-display: swap; src: url('RobotoMono-400.ttf') format('truetype'); }
+@font-face { font-family: 'Roboto Mono'; font-weight: 500; font-style: normal; font-display: swap; src: url('RobotoMono-500.ttf') format('truetype'); }

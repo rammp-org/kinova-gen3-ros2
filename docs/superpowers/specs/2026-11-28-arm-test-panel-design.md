@@ -204,3 +204,11 @@ URDF view and the obstacles in the `arm_mount` frame.
   the image), page layout within the style guide's rules, the URDF and mesh loaders.
 - Exact message names in the page protocol.
 - How the 3D view maps `package://` and `file://` mesh paths to HTTP.
+
+## Later
+
+- **Manual gain setting, for tuning impedance (Swapnil, 2026-11-28).** Per-joint `kq`,
+  `zeta` and `torque_limit` (the driver's `kCustom` gains, `ImpedanceGains.PROFILE_CUSTOM`),
+  validated by the driver and applied at the next stream open or goal; the page shows the
+  driver's refusal text. Not in the first build. The node keeps the mode-to-gains mapping
+  in one place so this slots in without a rewrite.

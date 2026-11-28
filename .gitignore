@@ -1,4 +1,6 @@
 build/
+# ...but not the vendored three.js build, which the panel page serves.
+!kinova_gen3_panel/web/vendor/three/build/
 install/
 log/
 .superpowers/

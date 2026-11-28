@@ -1,0 +1,163 @@
+"""The recovery loop: read the arm's health, show the case, run a step on tap.
+
+Pure (no ROS): everything it touches goes through `Ports`, so the tests drive
+it with a fake arm, a fake UI and a fake clock. node.py supplies the real ports.
+The engine never moves the arm itself; motion only happens inside the driver's
+/clear_faults and /recover_joint_limits.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Callable, Protocol
+
+from .health import (
+    BUTTON_ID,
+    ArmHealth,
+    Case,
+    classify,
+    panel_for,
+    step_panel,
+    still_pressing,
+)
+
+
+class Outcome(Enum):
+    SUCCESS = "success"
+    CANCELLED = "cancelled"
+
+
+class Call(Protocol):
+    """A Trigger call in flight."""
+
+    def done(self) -> bool: ...
+    def result(self) -> tuple[bool, str]: ...
+
+
+class Ports(Protocol):
+    def health(self) -> ArmHealth: ...
+    def show(self, panel: dict) -> None: ...
+    def cancel_panel(self) -> None: ...
+    def poll_button(self) -> str | None: ...
+    def clear_faults(self) -> Call: ...
+    def recover_joint_limits(self) -> Call: ...
+    def progress(self, phase: str, pct: float, message: str) -> None: ...
+    def write_arm_normal(self) -> None: ...
+    def now(self) -> float: ...
+    def sleep(self, s: float) -> None: ...
+
+
+class RecoveryEngine:
+    """One `run()` per execute goal. Ends with SUCCESS once the arm has read
+    healthy for `healthy_hold_s` (after writing system_status.arm normal), or
+    CANCELLED when `cancelled()` turns true. Never fails on its own: a failed
+    step leaves the case's panel up with "Try again"."""
+
+    def __init__(
+        self,
+        ports: Ports,
+        progress_period_s: float = 10.0,
+        poll_period_s: float = 0.25,
+        healthy_hold_s: float = 2.0,
+        step_timeout_s: float = 60.0,
+    ):
+        self._p = ports
+        self._progress_period_s = progress_period_s
+        self._poll_period_s = poll_period_s
+        # Each diagnostics task publishes on its own ~1 Hz tick, so right after a
+        # clear `Arm link` can read running before `Joint limits` reads the
+        # joint that is out. Holding HEALTHY a couple of ticks rules that out.
+        self._healthy_hold_s = healthy_hold_s
+        # The driver bounds /clear_faults (10 s) and /recover_joint_limits (30 s);
+        # this only catches a node that died mid-call.
+        self._step_timeout_s = step_timeout_s
+
+    def run(self, cancelled: Callable[[], bool]) -> Outcome:
+        p = self._p
+        self._last_progress = (None, None)  # (time, message)
+        tapped = False  # any tap this run: "Try again" from then on
+        still_touching = False
+        shown = None  # the panel the bridge is showing, None if none
+        healthy_since = None
+        while True:
+            if cancelled():
+                return self._cancel(shown)
+            h = p.health()
+            case = classify(h)
+            if case is Case.HEALTHY:
+                if healthy_since is None:
+                    healthy_since = p.now()
+                if p.now() - healthy_since >= self._healthy_hold_s:
+                    if shown is not None:
+                        p.cancel_panel()
+                    p.write_arm_normal()
+                    p.progress("done", 1.0, "the arm is healthy")
+                    return Outcome.SUCCESS
+                self._tick("waiting", "the arm reads healthy")
+                p.sleep(self._poll_period_s)
+                continue
+            healthy_since = None
+            if case is not Case.CONTACT_STOP:
+                still_touching = False
+
+            panel = panel_for(case, first=not tapped, still_touching=still_touching)
+            if panel != shown:
+                p.show(panel)
+                shown = panel
+            self._tick(case.value, panel["message"])
+
+            if p.poll_button() != BUTTON_ID:
+                p.sleep(self._poll_period_s)
+                continue
+            shown = None  # a tap ends the bridge's goal
+            if case in (Case.UNREACHABLE, Case.RECOVERING):
+                continue  # a late tap on a panel that has just lost its button
+            tapped = True
+            if case is Case.CONTACT_STOP and still_pressing(h):
+                still_touching = True
+                continue
+            still_touching = False
+            if case is Case.OUT_OF_LIMITS:
+                name, shown = "recover_joint_limits", panel_for(Case.RECOVERING, False)
+            else:
+                name, shown = "clear_faults", step_panel()
+            p.show(shown)
+            if not self._step(name, cancelled):
+                return self._cancel(shown)
+
+    def _step(self, name: str, cancelled) -> bool:
+        """Runs /<name>, keeping the feedback flowing, until it replies or times
+        out (True) or `cancelled()` (False). Its success is only reported: the
+        next read of the arm's health decides what comes next."""
+        p = self._p
+        call = getattr(p, name)()
+        start = p.now()
+        self._tick(name, f"calling /{name}", force=True)
+        while not call.done():
+            if cancelled():
+                return False
+            if p.now() - start >= self._step_timeout_s:
+                self._tick(
+                    name,
+                    f"/{name}: no reply within {self._step_timeout_s:.0f} s",
+                    force=True,
+                )
+                return True
+            self._tick(name, f"calling /{name}")
+            p.sleep(self._poll_period_s)
+        _, message = call.result()
+        self._tick(name, f"/{name}: {message}", force=True)
+        return True
+
+    def _tick(self, phase: str, message: str, force: bool = False) -> None:
+        """Progress on every change of message, else every progress_period_s."""
+        now = self._p.now()
+        last_t, last_message = self._last_progress
+        if force or message != last_message or now - last_t >= self._progress_period_s:
+            self._p.progress(phase, 0.0, message)
+            self._last_progress = (now, message)
+
+    def _cancel(self, shown) -> Outcome:
+        if shown is not None:
+            self._p.cancel_panel()
+        return Outcome.CANCELLED

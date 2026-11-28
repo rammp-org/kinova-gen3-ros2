@@ -1,0 +1,221 @@
+import pytest
+
+import diag
+from kinova_gen3_recovery.health import (
+    BUTTON_ID,
+    Case,
+    classify,
+    health_from_diagnostics,
+    panel_for,
+    still_pressing,
+)
+
+
+def case_of(*statuses):
+    return classify(health_from_diagnostics(list(statuses)))
+
+
+# One test per row of the design's failure table, plus healthy.
+
+
+def test_healthy_when_every_task_reads_ok():
+    assert case_of(*diag.healthy()) is Case.HEALTHY
+
+
+def test_unreachable_while_connecting():
+    assert (
+        case_of(diag.link_connecting(), diag.contact_armed(), diag.limits_within())
+        is Case.UNREACHABLE
+    )
+
+
+def test_contact_stop():
+    assert (
+        case_of(diag.link_running(), diag.contact_stopped(), diag.limits_within())
+        is Case.CONTACT_STOP
+    )
+
+
+def test_arm_fault():
+    assert (
+        case_of(
+            diag.link_faulted("the arm reports a fault"),
+            diag.contact_armed(),
+            diag.limits_within(),
+        )
+        is Case.ARM_FAULT
+    )
+
+
+def test_fault_persists():
+    assert (
+        case_of(
+            diag.link_faulted("fault persists after clear"),
+            diag.contact_armed(),
+            diag.limits_within(),
+        )
+        is Case.FAULT_PERSISTS
+    )
+
+
+def test_taken_over():
+    assert (
+        case_of(
+            diag.link_faulted("the base left low-level servoing"),
+            diag.contact_armed(),
+            diag.limits_within(),
+        )
+        is Case.TAKEN_OVER
+    )
+
+
+def test_connection_dropped():
+    assert (
+        case_of(
+            diag.link_faulted("connection lost: UDP timeout"),
+            diag.contact_armed(),
+            diag.limits_within(),
+        )
+        is Case.CONNECTION_DROPPED
+    )
+
+
+def test_out_of_limits():
+    assert (
+        case_of(diag.link_running(), diag.contact_armed(), diag.limits_out())
+        is Case.OUT_OF_LIMITS
+    )
+
+
+def test_recovering():
+    assert (
+        case_of(diag.link_running(), diag.contact_armed(), diag.limits_recovering())
+        is Case.RECOVERING
+    )
+
+
+# Ordering and edge cases.
+
+
+def test_contact_stop_comes_before_a_link_fault():
+    assert (
+        case_of(
+            diag.link_faulted("the arm reports a fault"),
+            diag.contact_stopped(),
+            diag.limits_out(),
+        )
+        is Case.CONTACT_STOP
+    )
+
+
+def test_link_fault_comes_before_joint_limits():
+    assert (
+        case_of(
+            diag.link_faulted("connection lost: x"),
+            diag.contact_armed(),
+            diag.limits_out(),
+        )
+        is Case.CONNECTION_DROPPED
+    )
+
+
+def test_unknown_fault_reason_is_an_arm_fault():
+    assert (
+        case_of(
+            diag.link_faulted("something new"),
+            diag.contact_armed(),
+            diag.limits_within(),
+        )
+        is Case.ARM_FAULT
+    )
+
+
+def test_no_diagnostics_is_unreachable_never_healthy():
+    assert case_of() is Case.UNREACHABLE
+
+
+@pytest.mark.parametrize("missing", ["Arm link", "Contact detection", "Joint limits"])
+def test_a_missing_task_is_unreachable(missing):
+    statuses = [s for s in diag.healthy() if not s["name"].endswith(missing)]
+    assert case_of(*statuses) is Case.UNREACHABLE
+
+
+def test_contact_warn_counts_as_healthy():
+    # "settling" after a clear, "DISABLED" when contact detection is off.
+    settling = dict(diag.contact_armed(), level=diag.WARN, message="settling")
+    assert case_of(diag.link_running(), settling, diag.limits_within()) is Case.HEALTHY
+
+
+def test_names_match_with_or_without_the_node_prefix():
+    bare = [dict(s, name=s["name"].split(": ", 1)[1]) for s in diag.healthy()]
+    assert case_of(*bare) is Case.HEALTHY
+    other = [dict(s, name="x: Not arm link") for s in diag.healthy()]
+    assert case_of(*other) is Case.UNREACHABLE
+
+
+def test_level_may_arrive_as_bytes():
+    faulted = dict(diag.link_faulted("the arm reports a fault"), level=b"\x02")
+    assert (
+        case_of(faulted, diag.contact_armed(), diag.limits_within()) is Case.ARM_FAULT
+    )
+
+
+# still_pressing
+
+
+def test_still_pressing_when_any_residual_reaches_its_threshold():
+    h = health_from_diagnostics(
+        [diag.contact_stopped("[0.10, -5.00, 0.30, 0.10, 0.05, 0.02, 0.01]")]
+    )
+    assert still_pressing(h)
+
+
+def test_not_pressing_when_every_residual_is_below_its_threshold():
+    h = health_from_diagnostics(
+        [diag.contact_stopped("[0.10, -4.99, 0.30, 3.99, 1.99, 0.02, 0.01]")]
+    )
+    assert not still_pressing(h)
+
+
+def test_not_pressing_without_contact_values():
+    assert not still_pressing(health_from_diagnostics([]))
+    bad = diag.contact_stopped("garbage")
+    assert not still_pressing(health_from_diagnostics([bad]))
+
+
+# panel_for
+
+
+def test_first_panel_says_recover_arm_then_try_again():
+    first = panel_for(Case.ARM_FAULT, first=True)
+    assert first["buttons"] == [
+        {"button_id": BUTTON_ID, "label": "Recover arm", "style": "normal"}
+    ]
+    assert panel_for(Case.ARM_FAULT, first=False)["buttons"][0]["label"] == "Try again"
+
+
+@pytest.mark.parametrize("case", [Case.UNREACHABLE, Case.RECOVERING])
+def test_waiting_cases_have_no_button(case):
+    assert panel_for(case, first=True)["buttons"] == []
+
+
+def test_plain_messages():
+    assert panel_for(Case.UNREACHABLE, True)["message"].startswith(
+        "Waiting for the arm"
+    )
+    assert panel_for(Case.CONTACT_STOP, False, still_touching=True)[
+        "message"
+    ].startswith("Something is still touching the arm")
+    assert (
+        "Check that the red button on the arm is released"
+        in panel_for(Case.FAULT_PERSISTS, False)["message"]
+    )
+    assert panel_for(Case.RECOVERING, True)["message"].startswith(
+        "Moving the arm back inside its limits"
+    )
+
+
+def test_fault_persists_always_offers_try_again():
+    assert (
+        panel_for(Case.FAULT_PERSISTS, first=True)["buttons"][0]["label"] == "Try again"
+    )

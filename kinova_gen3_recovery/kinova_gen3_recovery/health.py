@@ -1,0 +1,151 @@
+"""Arm health from /diagnostics, the failure case it shows, and the panel for it.
+
+Pure (no ROS). The kinova node publishes three diagnostics tasks this reads:
+`Arm link`, `Contact detection` and `Joint limits` (docs/interface.md). A task
+that has not been seen counts as "waiting for the arm", never as healthy.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+
+OK, WARN, ERROR, STALE = 0, 1, 2, 3
+
+LINK, CONTACT, LIMITS = "Arm link", "Contact detection", "Joint limits"
+
+BUTTON_ID = "recover"
+TITLE = "Arm recovery"
+
+
+@dataclass(frozen=True)
+class Task:
+    level: int
+    message: str
+    values: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ArmHealth:
+    link: Task | None = None
+    contact: Task | None = None
+    limits: Task | None = None
+
+
+def _level(level) -> int:
+    # diagnostic_msgs/DiagnosticStatus.level is a byte; rclpy hands it over as bytes.
+    return level[0] if isinstance(level, (bytes, bytearray)) else int(level)
+
+
+def _matches(name: str, task: str) -> bool:
+    # The updater prefixes the node name: "kinova_gen3_bringup: Arm link".
+    return name == task or name.endswith(": " + task)
+
+
+def health_from_diagnostics(statuses: list[dict]) -> ArmHealth:
+    """`statuses`: the latest `{name, level, message, values}` per task."""
+    found = {}
+    for s in statuses:
+        for task in (LINK, CONTACT, LIMITS):
+            if _matches(s["name"], task):
+                found[task] = Task(
+                    _level(s["level"]), s["message"], dict(s.get("values", {}))
+                )
+    return ArmHealth(found.get(LINK), found.get(CONTACT), found.get(LIMITS))
+
+
+class Case(Enum):
+    # In the design's table order: the first one that is true wins.
+    UNREACHABLE = "unreachable"
+    CONTACT_STOP = "contact_stop"
+    ARM_FAULT = "arm_fault"
+    FAULT_PERSISTS = "fault_persists"
+    TAKEN_OVER = "taken_over"
+    CONNECTION_DROPPED = "connection_dropped"
+    OUT_OF_LIMITS = "out_of_limits"
+    RECOVERING = "recovering"
+    HEALTHY = "healthy"
+
+
+_FAULT_REASONS = [
+    ("fault persists after clear", Case.FAULT_PERSISTS),
+    ("the base left low-level servoing", Case.TAKEN_OVER),
+    ("connection lost", Case.CONNECTION_DROPPED),
+    ("the arm reports a fault", Case.ARM_FAULT),
+]
+
+
+def classify(h: ArmHealth) -> Case:
+    if h.link is None or h.contact is None or h.limits is None:
+        return Case.UNREACHABLE
+    if h.link.level == STALE or h.link.values.get("link_state") == "connecting":
+        return Case.UNREACHABLE
+    if h.contact.level == ERROR:
+        return Case.CONTACT_STOP
+    if h.link.level != OK:
+        reason = h.link.values.get("reason") or h.link.message
+        for prefix, case in _FAULT_REASONS:
+            if prefix in reason:
+                return case
+        return Case.ARM_FAULT  # an unknown fault reason: /clear_faults still applies
+    if h.limits.level == ERROR:
+        return Case.OUT_OF_LIMITS
+    if h.limits.level != OK:
+        return Case.RECOVERING
+    # Contact WARN (settling after a clear, observe mode, disabled) is healthy.
+    return Case.HEALTHY
+
+
+def _joint_list(text: str) -> list[float]:
+    # contact_diagnostics writes "[0.12, -3.40, ...]" (7 values, 2 decimals).
+    return [float(x) for x in text.strip().strip("[]").split(",")]
+
+
+def still_pressing(h: ArmHealth) -> bool:
+    """True when a live residual still reaches its threshold on some joint.
+    Missing or unreadable values count as not pressing: the clear is then
+    tried, and a real contact trips the stop again."""
+    if h.contact is None:
+        return False
+    try:
+        r = _joint_list(h.contact.values["residual_nm"])
+        theta = _joint_list(h.contact.values["thresholds_nm"])
+    except (KeyError, ValueError):
+        return False
+    return len(r) == len(theta) and any(abs(ri) >= ti for ri, ti in zip(r, theta))
+
+
+_MESSAGES = {
+    Case.UNREACHABLE: "Waiting for the arm. Check that it is switched on and connected.",
+    Case.CONTACT_STOP: "The arm stopped because it touched something. "
+    "Move anything touching it out of the way first.",
+    Case.ARM_FAULT: "The arm reported a fault and stopped.",
+    Case.FAULT_PERSISTS: "The arm still reports a fault. Check that the red button on "
+    "the arm is released, then tap Try again.",
+    Case.TAKEN_OVER: "Another program took control of the arm, so it stopped.",
+    Case.CONNECTION_DROPPED: "The connection to the arm dropped, so it stopped.",
+    Case.OUT_OF_LIMITS: "A joint is past its limit. The arm will move it slowly back inside.",
+    Case.RECOVERING: "Moving the arm back inside its limits.",
+}
+_STILL_TOUCHING = (
+    "Something is still touching the arm. Move it away, then tap Try again."
+)
+_NO_BUTTON = (Case.UNREACHABLE, Case.RECOVERING)
+
+
+def panel_for(case: Case, first: bool, still_touching: bool = False) -> dict:
+    """The InteractionPanel for `case` (rammp-UI-bridge USER_INPUT_JSON_SCHEMA §6).
+    `first`: no tap yet this run ("Recover arm"; "Try again" after).
+    `still_touching`: the last tap on a contact stop found it still pressed."""
+    message = _STILL_TOUCHING if still_touching else _MESSAGES[case]
+    buttons = []
+    if case not in _NO_BUTTON:
+        retry = not first or still_touching or case is Case.FAULT_PERSISTS
+        label = "Try again" if retry else "Recover arm"
+        buttons = [{"button_id": BUTTON_ID, "label": label, "style": "normal"}]
+    return {"title": TITLE, "message": message, "buttons": buttons}
+
+
+def step_panel() -> dict:
+    """Shown while /clear_faults runs (a tap ends the bridge goal)."""
+    return {"title": TITLE, "message": "Clearing the fault.", "buttons": []}

@@ -208,3 +208,21 @@ def test_tool_frame_rotation():
     assert ang == pytest.approx((0.0, 0.0, 0.0, 0.0, CAPS["ang"], 0.0))
     assert jog_command("ee", "x", 1, 1, "tool", (0.0, 0.0, 0.0, 0.0)) is None
     assert jog_command("ee", "x", 1, 1, "tool", (math.nan, 0, 0, 1)) is None
+
+
+def test_held_stamped_in_the_future_zeroes():
+    js = make()
+    open_stream(js)
+    js.held("ee_twist", V, 1.0)  # clock ahead of tick()
+    s = js.tick(0.5)
+    assert (s.kind, s.values) == ("send", ZEROS6)
+
+
+def test_unhashable_axis_returns_none():
+    assert jog_command("ee", ["x"], 1, 1, "mount", None) is None
+    assert jog_command("ee", {"a": 1}, 1, 1, "mount", None) is None
+
+
+def test_near_zero_quaternion_returns_none():
+    assert jog_command("ee", "x", 1, 1, "tool", (1e-200, 0.0, 0.0, 0.0)) is None
+    assert jog_command("ee", "x", 1, 1, "tool", (1e-7, 0.0, 0.0, 0.0)) is None

@@ -44,7 +44,7 @@ def jog_command(target, axis, direction, frac, frame, ee_quat_xyzw) -> Optional[
         out = [0.0] * 7
         out[axis] = direction * frac * CAPS["joint"]
         return tuple(out)
-    if target != "ee" or axis not in _EE_AXES:
+    if target != "ee" or not isinstance(axis, str) or axis not in _EE_AXES:
         return None
     i = _EE_AXES[axis]
     vec = [0.0, 0.0, 0.0]
@@ -53,7 +53,7 @@ def jog_command(target, axis, direction, frac, frame, ee_quat_xyzw) -> Optional[
         q = ee_quat_xyzw
         if q is None or len(q) != 4 or not all(math.isfinite(c) for c in q):
             return None
-        if not any(q):
+        if math.hypot(*q) < 1e-6:
             return None
         vec = list(rotate(q, vec))
     return tuple(vec + [0.0] * 3) if i < 3 else tuple([0.0] * 3 + vec)
@@ -126,7 +126,7 @@ class JogStream:
 
     def tick(self, now: float) -> Step:
         age = now - self._last
-        live = self._fresh and age < self._deadman
+        live = self._fresh and 0.0 <= age < self._deadman
         if self._state == _CLOSED:
             if live and not self._latched:
                 self._state = _OPENING

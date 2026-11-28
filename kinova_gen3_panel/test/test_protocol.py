@@ -140,3 +140,22 @@ def test_invalid_messages_are_none_with_a_reason(text):
     assert parse(text) is None
     out, why = check(text)
     assert out is None and why
+
+
+def test_huge_number_is_none():
+    text = '{"t":"jog_speed","frac":' + "9" * 400 + "}"
+    assert parse(text) is None
+    assert check(text)[1]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"t":"estop"}',
+        '{"t":"estop","force":"yes"}',
+        '{"t":"estop","x":NaN,"force":1}',
+        '{"t":"estop","n":' + "9" * 400 + "}",
+    ],
+)
+def test_estop_is_maximally_lenient(text):
+    assert parse(text) == {"t": "estop", "force": False}

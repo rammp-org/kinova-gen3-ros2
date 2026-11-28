@@ -117,7 +117,18 @@ _FIELDS = {
 TYPES = tuple(_FIELDS)
 
 
+def _is_estop(text: str) -> bool:
+    """An e-stop press is honoured whatever else the message carries."""
+    try:
+        m = json.loads(text)
+    except (ValueError, RecursionError, OverflowError):
+        return False
+    return isinstance(m, dict) and m.get("t") == "estop"
+
+
 def check(text: str) -> Tuple[Optional[dict], str]:
+    if _is_estop(text):
+        return {"t": "estop", "force": False}, ""
     try:
         m = json.loads(text, parse_constant=_reject_constant)
         if not isinstance(m, dict):
@@ -131,7 +142,7 @@ def check(text: str) -> Tuple[Optional[dict], str]:
         out = {"t": t, **_FIELDS[t](m), "force": force}
     except _Bad as e:
         return None, str(e)
-    except (ValueError, RecursionError):
+    except (ValueError, RecursionError, OverflowError):
         return None, "not JSON"
     return out, ""
 

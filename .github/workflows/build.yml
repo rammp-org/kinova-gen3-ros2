@@ -105,9 +105,19 @@ jobs:
         run: |
           docker run --rm --network none kinova-gen3-ros2:ci bash -c \
             "cd /module_ws && source install/setup.bash && \
-             colcon test --packages-select kinova_gen3_description kinova_gen3_ros2 kinova_gen3_panel \
+             colcon test --packages-select kinova_gen3_description kinova_gen3_ros2 \
                --return-code-on-test-failure --event-handlers console_cohesion+ && \
              colcon test-result --verbose"
+
+      # On its own, after the rest: the panel's fake-arm tests hold a 0.20 s
+      # stop bound, which other packages' tests running alongside could break.
+      - name: Panel tests (in the image, alone)
+        run: |
+          docker run --rm --network none kinova-gen3-ros2:ci bash -c \
+            "cd /module_ws && source install/setup.bash && \
+             colcon test --packages-select kinova_gen3_panel \
+               --return-code-on-test-failure --event-handlers console_cohesion+ && \
+             colcon test-result --test-result-base build/kinova_gen3_panel --verbose"
 
       - name: Publishes, and exits on SIGTERM
         run: SMOKE_PATTERN="kinova_gen3_node up" ./scripts/smoke.sh kinova-gen3-ros2:ci

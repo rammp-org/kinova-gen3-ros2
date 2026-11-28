@@ -86,6 +86,8 @@ COPY kinova_gen3_ros2/package.xml       src/kinova_gen3_ros2/kinova_gen3_ros2/pa
 # The description too: arm_state_publisher runs from THIS image and renders the
 # model at launch, so xacro and the upstream descriptions are run-time deps.
 COPY kinova_gen3_description/package.xml src/kinova_gen3_ros2/kinova_gen3_description/package.xml
+# The arm_recovery engine (pure rclpy; its interfaces come with rammp-base).
+COPY kinova_gen3_recovery/package.xml src/kinova_gen3_ros2/kinova_gen3_recovery/package.xml
 RUN source /opt/ros/humble/setup.bash && \
     source /ros2_ws/install/setup.bash && \
     apt-get update && \
@@ -150,7 +152,7 @@ RUN source /opt/ros/humble/setup.bash && \
     source /ros2_ws/install/setup.bash && \
     export CMAKE_PREFIX_PATH="${CMEEL_PREFIX}:${CMAKE_PREFIX_PATH:-}" && \
     colcon build --symlink-install --event-handlers console_direct+ \
-      --packages-up-to kinova_gen3_ros2 kinova_gen3_description \
+      --packages-up-to kinova_gen3_ros2 kinova_gen3_description kinova_gen3_recovery \
       --cmake-args -DCMAKE_BUILD_TYPE=Release \
         "-DKINOVA_ENABLE_KORTEX=${KINOVA_ENABLE_KORTEX}" \
         "-DKORTEX_HW_DIR=/opt/kortex/${KORTEX_SDK_DIR}" && \

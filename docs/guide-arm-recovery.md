@@ -1,0 +1,29 @@
+# Recovering the arm
+
+When the arm stops on a fault, one button brings it back: **Recover arm**. The
+`arm_recovery` engine (package `kinova_gen3_recovery`) shows it on the UI when the
+orchestrator reports an arm error. It works out which failure it is from the
+node's `/diagnostics`. Each tap runs one step and then reads the arm again, until
+everything is healthy.
+
+| What happened                                      | What the panel says                               | What a tap does                                                                                                                     |
+| -------------------------------------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| The arm can't be reached (off, booting, cable out) | Waiting for the arm. No button.                   | Nothing; it keeps checking. The button appears once the arm answers.                                                                |
+| Contact stop                                       | The arm stopped because it touched something.     | `/clear_faults`. If something is still pressing on the arm, it says so and doesn't clear.                                           |
+| Arm fault (e-stop button, protective stop)         | The arm reported a fault and stopped.             | `/clear_faults`. If the fault is still there, it asks you to check that the red button on the arm is released and offers Try again. |
+| The Kinova web app took the arm                    | Another program took control of the arm.          | `/clear_faults`                                                                                                                     |
+| The connection dropped                             | The connection to the arm dropped.                | `/clear_faults`                                                                                                                     |
+| A joint is past its limit                          | A joint is past its limit.                        | `/recover_joint_limits`: a slow move of that joint only, back inside.                                                               |
+| A joint is moving back inside its limits           | Moving the arm back inside its limits. No button. | Nothing; it waits.                                                                                                                  |
+
+A failed step keeps the button up as **Try again**. The engine never gives up on its
+own, and it never moves the arm itself: the only motion is the driver's, inside
+`/clear_faults` and `/recover_joint_limits`.
+
+Booting from park needs no tap. The arm parks with joint 4 about 0.1 rad past its
+limit, and at the first connect the driver moves it back inside without being
+asked. After a fault, a clear or a reconnect it waits for the button instead.
+
+The services and the `Joint limits` task are described in the
+[interface reference](interface.md#joint-limits). How to run and test the engine is
+in `kinova_gen3_recovery/README.md`.

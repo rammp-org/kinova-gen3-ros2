@@ -4,6 +4,7 @@
 #include "rammp_arm_interfaces/msg/impedance_gains.hpp"
 #include "rammp_arm_interfaces/msg/gripper_setpoint.hpp"
 #include "rammp_arm_interfaces/msg/gripper_state.hpp"
+#include "kinova_lowlevel/interface/joint_limits.h"
 #include "kinova_lowlevel/interface/value_types.h"
 #include <cstdint>
 #include <optional>
@@ -79,6 +80,11 @@ std::optional<std::string> speed_scale_rejection(double s);
 // is not. The driver refuses the same, but a GoalResponse carries no message.
 std::optional<std::string>
 contact_rejection(const kinova::interface::ContactState &s);
+
+// Why new work is refused while a joint is past its limit (or the recovery is
+// running), or nullopt when every joint is within. The driver's own message.
+std::optional<std::string>
+limits_rejection(const kinova::interface::JointLimitsStatus &s);
 
 // Why a GoToEEPose target in `frame_id` is unacceptable, or nullopt. Goals are
 // in arm_mount: gravity-aligned on level ground, origin at the arm's base.

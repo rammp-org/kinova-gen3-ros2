@@ -1335,8 +1335,35 @@ def test_curobo_drop_mid_goal_cancels():
             await p.wait(goal_phase("executing"), what="executing")
             t0 = time.monotonic()
             fake.remove_curobo()
-            done = await p.wait(goal_phase("done"), timeout=4.0, since=t0)
+            await wait_until(lambda: fake.count("cancel") == 1, 4.0, "cancel")
+            # Until the arm answers the cancel the goal is still running: jogs
+            # stay blocked, and it ends only on the bounded cancel timeout.
+            await asyncio.sleep(0.2)
+            assert p.of("state")[-1]["goal"]["phase"] != "done"
+            await p.send(JOG)
+            await p.wait(event_with("A planned move is running"), since=t0)
+            await p.send({"t": "jog_stop"})
+            done = await p.wait(goal_phase("done"), timeout=7.0, since=t0)
             assert done["goal"]["status"] == "failed"
+            assert "no result after the cancel" in done["goal"]["text"]
+            assert fake.count("cancel") == 1
+
+    run(main())
+
+
+def test_curobo_drop_mid_goal_cancel_confirmed():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await planned(fake, p)
+            fake.goal_duration_s = 10.0
+            fake.cancel_delay_s = 0.5
+            await p.send(GOAL)
+            await p.wait(goal_phase("executing"), what="executing")
+            t0 = time.monotonic()
+            fake.remove_curobo()
+            done = await p.wait(goal_phase("done"), timeout=4.0, since=t0)
+            assert done["goal"]["status"] == "canceled"
             assert "went away" in done["goal"]["text"]
             assert fake.count("cancel") == 1
 

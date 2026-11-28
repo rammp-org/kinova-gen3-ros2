@@ -959,9 +959,9 @@ class ArmPanel(Node):
                     self._lost(who)
             if was_planned and not planned:
                 self._presets_fetch = ""
-                if self._goal_active:  # its result may never arrive
-                    self._cancel_goal("the planned-move server went away")
-                    self._finish_goal("failed", "The planned-move server went away")
+                # The goal stays running (jogs blocked) until the arm answers the
+                # cancel; the cancel timeout bounds that, then releases control.
+                self._cancel_goal("the planned-move server went away")
         self._emit(None, {"t": "features", "features": f})
 
     # ------------------------------------------------------------ one-shot commands

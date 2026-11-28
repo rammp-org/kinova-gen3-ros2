@@ -24,9 +24,12 @@ ros2 launch kinova_gen3_panel panel.launch.py port:=8191 host:=127.0.0.1
 
 Then open `http://<jetson>:8090/`.
 
-With sheppy, `rammp-deployments` has the node as `arm_panel`, with a
-`kinova_gen3_panel_nightly` alternative. No profile selects it: start it from the sheppy
-TUI. Running `sheppy up` again stops it.
+With sheppy: a companion draft PR to `rammp-deployments` (branch `feat/arm-panel`) adds
+the node as `arm_panel`, with a `kinova_gen3_panel_nightly` alternative. Until it merges,
+the manifest does not have it. No profile selects it: start it from the sheppy TUI.
+Running `sheppy up` again stops it. This repo's own fragment is
+`rammp-alternative.panel.yaml` (the `arm_panel` service in `deploy/compose.yaml`, port
+from `KINOVA_PANEL_PORT`).
 
 ### The port is open
 
@@ -35,9 +38,10 @@ included, so anyone who can reach the port can move the arm. The Jetson is somet
 shared Wi-Fi, which makes that anyone on that network. Pass `host:=127.0.0.1` (and tunnel
 in) or the Tailscale address to narrow it.
 
-The panel also does not check the `Origin` of a WebSocket connection, so a web page open
-in the tester's own browser could reach it. This is known and accepted for now. Revisit it
-before the panel is used outside the team.
+The panel refuses (HTTP 403) a WebSocket upgrade whose `Origin` names another host or
+port than the request's `Host`, so a page from another site, open in the tester's own
+browser, cannot drive the arm. A client that sends no `Origin` (a script, `ws_client.py`,
+`e2e_sim.py`) is let in: the check stops other web pages, not people on the network.
 
 ## What lights up when
 
@@ -125,9 +129,38 @@ guarantee.
 
 The sim arm does not move (its transport echoes state), so these times stop at the
 setpoint. The time until the arm is standing still depends on the driver's deceleration
-and is not measured yet; measure it on the arm with `kinova_gen3_panel/test/e2e_sim.py`.
+and is not measured yet. `kinova_gen3_panel/test/e2e_sim.py` measures it, but it moves the
+arm: on the real arm run it only attended, with Swapnil confirming each motion batch,
+filtered with `--cases`, `--modes` and `--trials` to one batch, one batch at a time.
 
-Measured on the Jetson: pending (see the PR).
+### CPU and driver timing
+
+Measured on muk, an x86 desktop (Ryzen Threadripper 9960X, 48 threads), with the sim
+driver and no isolated core. This is a stand-in: the Jetson was offline, and its numbers
+are pending. Absolute numbers do not carry over to the Jetson's slower cores, and the sim
+loop has no arm comms. One 60 s run per phase, before the CPU fixes below:
+
+| Phase                              | Panel CPU, mean / max (% of one core) | Driver cycle p50 / p99 / p99.9 / max (us) | Wake jitter p50 / p99 / p99.9 / max (us) | Overruns |
+| ---------------------------------- | ------------------------------------- | ----------------------------------------- | ---------------------------------------- | -------- |
+| Driver only                        | n/a                                   | 4.1 / 5.0 / 7.4 / 34.4                    | 0.0 / 0.0 / 0.0 / 0.1                    | 0        |
+| + panel, no page                   | 6.4 / 8.0                             | 3.9 / 4.8 / 8.7 / 20.6                    | 0.0 / 0.0 / 0.0 / 32.2                   | 0        |
+| + one WebSocket client receiving   | 6.8 / 9.0                             | 3.9 / 5.0 / 8.7 / 37.3                    | 0.0 / 0.0 / 0.0 / 4.9                    | 0        |
+| + headless Chrome with the 3D view | 8.2 / 10.0                            | 4.8 / 8.3 / 12.3 / 44.3                   | 0.0 / 0.0 / 0.1 / 3.8                    | 0        |
+| + a client jogging at 20 Hz        | 6.8 / 8.0                             | 3.9 / 4.9 / 8.4 / 14.1                    | 0.0 / 0.0 / 0.0 / 0.2                    | 0        |
+
+The driver had no overruns, faults or comm timeouts in any phase. The Chrome phase's
+slower cycles are likely host-wide load from software rendering (load average 10), not the
+panel.
+
+Since then the panel reads the arm's data topics (`/joint_states`, `/ee_state`,
+`/gripper_state`, `/diagnostics`) only while a page is open, runs its 50 Hz jog timer only
+while a stream is open, and spins one executor thread. Panel CPU on muk, sim driver and
+panel in one container, 40 s each (`kinova_gen3_panel/scripts/measure_cpu.sh`):
+
+| Panel                | Before, mean / max (% of one core) | After, mean / max (% of one core) |
+| -------------------- | ---------------------------------- | --------------------------------- |
+| No page              | 6.5 / 8.0                          | 0.3 / 1.0                         |
+| One WebSocket client | 6.7 / 8.0                          | 3.4 / 4.0                         |
 
 ## E-stop
 

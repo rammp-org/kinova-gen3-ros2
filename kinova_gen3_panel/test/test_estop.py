@@ -173,3 +173,38 @@ def test_ignores_own_echo():
     assert not e.clearer_present(0.3)
     e.request_release(0.4, False)
     assert e.state == "tail"  # own echo did not count as the clearer
+
+
+def test_press_during_tail_engages_at_once():
+    e = EStop()
+    e.press(0.0)
+    e.request_release(0.1, False)
+    assert e.state == "tail"
+    out = e.press(0.2)
+    assert [o.state for o in out] == [ENG]
+    assert e.state == "engaged"
+    assert [o.state for o in e.tick(0.3)] == [ENG]
+    assert [o.state for o in e.tick(0.4)] == [ENG]
+
+
+def test_wrap_refuses_older_attempt():
+    e = EStop()
+    e._seq = 2**32 - 1
+    e.press(0.0)
+    e.on_message(heartbeat(), 0.1)
+    e.request_release(0.2, False)
+    assert e.on_message(attempt(2**32 - 2), 0.25) == []
+    assert e.state == "releasing"
+
+
+def test_serial_ge_half_range_is_false_both_ways():
+    assert not serial_ge(2**31, 0) and not serial_ge(0, 2**31)
+
+
+def test_releasing_reason_awaits_clear():
+    e = EStop()
+    e.press(0.0)
+    assert e.tick(0.1)[0].reason == "panel e-stop"
+    e.on_message(heartbeat(), 0.15)
+    e.request_release(0.2, False)
+    assert e.tick(0.3)[0].reason == "panel e-stop (awaiting clear)"

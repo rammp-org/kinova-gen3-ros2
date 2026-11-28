@@ -103,8 +103,10 @@ class EStop:
     def tick(self, now: float) -> List[Out]:
         if self._state == "releasing" and not self.clearer_present(now):
             return self._release(now, "panel release (clearer silent)")
-        if self._state in ("engaged", "releasing"):
+        if self._state == "engaged":
             return [self._out(ENGAGED, "panel e-stop")]
+        if self._state == "releasing":
+            return [self._out(ENGAGED, "panel e-stop (awaiting clear)")]
         if self._state == "tail":
             if now - self._tail_start >= self.tail_s:
                 self._state = "idle"

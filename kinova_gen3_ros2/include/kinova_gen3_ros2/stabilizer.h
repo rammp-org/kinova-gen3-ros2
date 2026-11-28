@@ -24,6 +24,11 @@ struct StabilizerPorts {
       const std::string &)>
       acquire_if_free;
   std::function<bool(const kinova::interface::Token &)> release_if_owner;
+  // ArbitrationServer::as_owner: run f only while `token` still owns the arm,
+  // atomically against the ownership services. Every stream call goes here.
+  std::function<bool(const kinova::interface::Token &,
+                     const std::function<void()> &)>
+      as_owner;
   std::function<bool()> link_running;
   std::function<bool(kinova::JointFeedback &)> feedback; // the Seqlock
   std::function<void(const std::string &)> log;          // optional, INFO
@@ -58,6 +63,10 @@ public:
   static constexpr char kOwnerId[] = "kinova_gen3_node/stabilizer";
   static constexpr double kEaseOutS = 0.5;
   static constexpr double kStreamTimeoutS = 0.1;
+  // A release arms it only if a held answer arrives within this.
+  static constexpr double kArmWindowS = 5.0;
+  // Every joint slower than this (rad/s) counts as the arm at rest.
+  static constexpr double kStillQd = 0.02;
 
   Stabilizer(StabilizerPorts ports, const Eigen::Matrix3d &R_mount_base,
              StabilizerLawConfig cfg = {});
@@ -66,8 +75,9 @@ public:
   void on_control_ended(ControlEnded e, double now_s);
   // A world-state answer to a request sent at `requested_at_s`.
   void on_world_state(bool held, double requested_at_s);
-  // No service, or no answer in time: held is false.
-  void on_world_state_lost();
+  // No service (requested_at_s = now), or no answer in time to a request sent
+  // at requested_at_s: held is false.
+  void on_world_state_lost(double requested_at_s);
 
   void tick(double now_s);
   StabilizerReport report() const;

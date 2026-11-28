@@ -56,6 +56,13 @@ public:
   // Fires no ControlEnded: this is the stabilizer letting go, which must not
   // re-arm it.
   bool release_if_owner(const kinova::interface::Token &token);
+  // Run f only while `token` is the retained one and the arm is owned, under
+  // the same lock: no /acquire_control can land between the check and f. In
+  // arbitration_mode disabled the Arbiter admits any token, so this is what
+  // keeps the stabilizer's stream calls out of a new owner's session. f runs
+  // under own_m_: it must not call back into this server.
+  bool as_owner(const kinova::interface::Token &token,
+                const std::function<void()> &f);
   // Called (outside every lock here) after a successful /release_control, any
   // /revoke_control, and an e-stop engage. Set once, before spinning.
   void set_control_ended_listener(std::function<void(ControlEnded)> f) {

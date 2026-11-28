@@ -40,19 +40,28 @@ void Stabilizer::on_world_state(bool held, double requested_at_s) {
   std::lock_guard<std::mutex> l(m_);
   in_.world_ok = true;
   in_.held = held;
+  // Only an answer to a request sent after the release decides the release:
+  // a late answer to an earlier poll must not cancel it.
+  const bool fresh = requested_at_s > in_.released_at;
   if (!held) {
-    disarm_locked();
-  } else if (in_.pending_arm && requested_at_s > in_.released_at) {
+    in_.armed = false;
+    if (fresh)
+      in_.pending_arm = false;
+  } else if (in_.pending_arm && fresh) {
     in_.armed = true;
     in_.pending_arm = false;
   }
 }
 
-void Stabilizer::on_world_state_lost() {
+void Stabilizer::on_world_state_lost(double requested_at_s) {
   std::lock_guard<std::mutex> l(m_);
   in_.world_ok = false;
   in_.held = false;
-  disarm_locked();
+  in_.armed = false;
+  // As for an answer: a poll sent before the release (timing out now) does not
+  // decide it; no service at all since the release does.
+  if (requested_at_s > in_.released_at)
+    in_.pending_arm = false;
 }
 
 void Stabilizer::disarm() {
@@ -108,7 +117,10 @@ bool Stabilizer::start_session(double now_s, std::string &why) {
   o.control_mode = ControlModeKind::kImpedance;
   o.timeout_s = kStreamTimeoutS;
   o.token = token_;
-  const StreamOpenResult res = ports_.stream.on_stream_open(o); // ~250 ms
+  // Through the ownership guard: a seizure between the grant and here must not
+  // leave a stream open for a non-owner (any token is admitted when disabled).
+  StreamOpenResult res{false, 0, "the arm was taken before the stream opened"};
+  ports_.as_owner(token_, [&] { res = ports_.stream.on_stream_open(o); });
   if (!res.accepted) {
     restore_profile();
     ports_.release_if_owner(token_);
@@ -147,7 +159,7 @@ void Stabilizer::finish_session(const std::string &why) {
   law_.stop();
   StreamCloseRequest c;
   c.token = token_;
-  ports_.stream.on_stream_close(c);
+  ports_.as_owner(token_, [&] { ports_.stream.on_stream_close(c); });
   restore_profile();
   ports_.release_if_owner(token_);
   // Our own release must not re-arm it, and nothing does: disarm.
@@ -173,11 +185,18 @@ void Stabilizer::tick(double now_s) {
   const bool latched = ports_.sup.on_query_contact().status.phase ==
                        kinova::ContactPhase::kLatched;
   const bool stream_open = ports_.stream.on_query_stream().open;
-  if (!link || latched)
-    disarm();
+  // Arm at rest: in arbitration_mode disabled an unowned goal can be running,
+  // and taking the arm would halt it.
+  const bool still = fb.qd.cwiseAbs().maxCoeff() < kStillQd;
   Inputs in;
   {
     std::lock_guard<std::mutex> l(m_);
+    // An e-stop disarms too, here and not only by its event: a release
+    // delivered after the e-stop's event must not survive the stop.
+    if (!link || latched || st.estopped)
+      disarm_locked();
+    if (in_.pending_arm && now_s - in_.released_at > kArmWindowS)
+      in_.pending_arm = false;
     in = in_;
   }
 
@@ -219,8 +238,9 @@ void Stabilizer::tick(double now_s) {
       PoseSetpoint sp;
       sp.pose = last_target_;
       sp.token = token_;
-      ports_.stream.on_setpoint_pose(sp);
-      if (easing_ && now_s >= ease_until_)
+      if (!ports_.as_owner(token_, [&] { ports_.stream.on_setpoint_pose(sp); }))
+        abort_session("the arm was taken");
+      else if (easing_ && now_s >= ease_until_)
         finish_session(ease_why_);
     }
   }
@@ -253,6 +273,8 @@ void Stabilizer::tick(double now_s) {
       detail = "waiting: '" + st.owner_id + "' has the arm";
     } else if (stream_open) {
       detail = "waiting: a stream is open";
+    } else if (!still) {
+      detail = "waiting: the arm is moving";
     } else if (!imu_ok) {
       detail = "waiting: base IMU invalid";
     } else if (!in.armed) {

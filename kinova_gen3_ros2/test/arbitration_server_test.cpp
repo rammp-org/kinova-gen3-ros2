@@ -561,3 +561,18 @@ TEST_F(ArbitrationServerTest, InProcessReleaseFiresNoEvent) {
   EXPECT_TRUE(plane_->release_if_owner(r->token));
   EXPECT_TRUE(ended.get().empty());
 }
+
+TEST_F(ArbitrationServerTest, AsOwnerRunsOnlyForTheCurrentOwner) {
+  const auto r = plane_->acquire_if_free("stabilizer");
+  ASSERT_TRUE(r.has_value());
+  int ran = 0;
+  EXPECT_TRUE(plane_->as_owner(r->token, [&ran] { ++ran; }));
+  EXPECT_EQ(ran, 1);
+  using Acq = rammp_common_interfaces::srv::AcquireControl;
+  auto areq = std::make_shared<Acq::Request>();
+  areq->owner_id = "panel";
+  sink_.next_token = mktoken(0xCD);
+  ASSERT_NE(call<Acq>("acquire_control", areq), nullptr);
+  EXPECT_FALSE(plane_->as_owner(r->token, [&ran] { ++ran; }));
+  EXPECT_EQ(ran, 1);
+}

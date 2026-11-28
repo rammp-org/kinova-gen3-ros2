@@ -95,8 +95,10 @@ void StabilizationServer::notify_control_ended(ControlEnded e) {
 void StabilizationServer::poll() {
   const double now = stabilizer_now_s();
   if (!client_->service_is_ready()) {
+    if (in_flight_)
+      client_->prune_pending_requests();
     in_flight_ = false;
-    stab_.on_world_state_lost();
+    stab_.on_world_state_lost(now);
     return;
   }
   if (in_flight_) {
@@ -104,7 +106,7 @@ void StabilizationServer::poll() {
       return;
     in_flight_ = false; // given up on: a late answer is ignored by seq
     client_->prune_pending_requests();
-    stab_.on_world_state_lost();
+    stab_.on_world_state_lost(sent_at_);
   }
   if (!poll_now_.exchange(false) && now - sent_at_ < kPollPeriodS)
     return;
@@ -124,7 +126,7 @@ void StabilizationServer::poll() {
                                "stabilization: %s returned an unparseable "
                                "world state; treating it as nothing held",
                                kWorldStateService);
-          stab_.on_world_state_lost();
+          stab_.on_world_state_lost(sent);
           return;
         }
         stab_.on_world_state(*held, sent);

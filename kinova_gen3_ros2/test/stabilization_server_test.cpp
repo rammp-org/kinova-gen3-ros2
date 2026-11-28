@@ -66,6 +66,12 @@ protected:
           arb_.revoke();
           return true;
         },
+        [this](const Token &t, const std::function<void()> &f) {
+          if (!arb_.status().owned || t != retained_)
+            return false;
+          f();
+          return true;
+        },
         [] { return true; },
         [](kinova::JointFeedback &fb) {
           fb.base_imu.accel = Eigen::Vector3d(0, 0, -9.81);

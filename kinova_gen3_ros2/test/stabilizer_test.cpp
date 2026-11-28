@@ -25,6 +25,8 @@ public:
   Arbiter arb{down, down, down, ArbitrationMode::kDisabled, 42};
   Token retained{}; // what ArbitrationServer would retain
   bool link = true;
+  bool refuse_guard = false;
+  size_t guarded_calls = 0;
   kinova::JointFeedback fb;
   double t = 100.0;
   std::vector<std::string> logs;
@@ -51,6 +53,13 @@ public:
           if (!arb.status().owned || tok != retained)
             return false;
           arb.revoke();
+          return true;
+        },
+        [this](const Token &tok, const std::function<void()> &f) {
+          ++guarded_calls;
+          if (refuse_guard || !arb.status().owned || tok != retained)
+            return false;
+          f();
           return true;
         },
         [this] { return link; },
@@ -93,7 +102,19 @@ TEST_F(StabilizerTest, StaysOffWithoutWorldState) {
   EXPECT_EQ(down.count("open"), 0u);
   EXPECT_EQ(phase(), StabilizerPhase::kIdle);
   EXPECT_FALSE(arb.status().owned);
-  stab->on_world_state_lost();
+  stab->on_world_state_lost(t);
+  run(1.0);
+  EXPECT_EQ(down.count("open"), 0u);
+}
+
+// No orchestrator at the release: when it comes up later saying held, that
+// release does not count (nothing was known held when it happened).
+TEST_F(StabilizerTest, AReleaseWithNoWorldStateDoesNotArmLater) {
+  owner_uses_and_releases();
+  run(0.1);
+  stab->on_world_state_lost(t); // poll after the release: no service
+  run(1.0);
+  answer(true); // the orchestrator is up now
   run(1.0);
   EXPECT_EQ(down.count("open"), 0u);
 }
@@ -330,4 +351,73 @@ TEST_F(StabilizerTest, ASelfEndedSessionDoesNotRestartOnItsOwn) {
   fb.base_imu.valid = true;
   run(1.0);
   EXPECT_EQ(down.count("open"), 2u);
+}
+
+// Review findings (2026-11-28).
+
+// A poll sent BEFORE the release that answers held=false after it must not
+// cancel the pending arm: the fresh answer still arms it.
+TEST_F(StabilizerTest, AStaleNotHeldAnswerDoesNotCancelTheRelease) {
+  const double before = t;
+  run(0.1);
+  owner_uses_and_releases();
+  stab->on_world_state(false, before); // late answer to a pre-release poll
+  stab->on_world_state_lost(before);   // and a pre-release poll timing out
+  answer(true);
+  run(0.1);
+  EXPECT_EQ(down.count("open"), 1u);
+}
+
+// ...but a release does not stay pending forever.
+TEST_F(StabilizerTest, AReleaseArmsOnlyWithinTheWindow) {
+  const double before = t;
+  run(0.1);
+  owner_uses_and_releases();
+  stab->on_world_state_lost(before);
+  run(Stabilizer::kArmWindowS + 0.5);
+  answer(true);
+  run(0.5);
+  EXPECT_EQ(down.count("open"), 0u);
+}
+
+// A release delivered after an e-stop (reordered) must not survive the stop.
+TEST_F(StabilizerTest, AnEstopDisarmsEvenIfTheReleaseArrivesAfterIt) {
+  retained = arb.grant("orchestrator").token;
+  arb.revoke();
+  arb.estop();
+  stab->on_control_ended(ControlEnded::kEstopped, t);
+  stab->on_control_ended(ControlEnded::kReleased, t); // reordered
+  run(0.1);
+  arb.estop_clear();
+  answer(true);
+  run(1.0);
+  EXPECT_EQ(down.count("open"), 0u);
+}
+
+// An untokened motion in disabled mode: never take the arm while it moves.
+TEST_F(StabilizerTest, DoesNotStartWhileTheArmMoves) {
+  owner_uses_and_releases();
+  fb.qd[3] = 0.2;
+  answer(true);
+  run(1.0);
+  EXPECT_EQ(down.count("open"), 0u);
+  EXPECT_FALSE(arb.status().owned);
+  EXPECT_EQ(stab->report().detail, "waiting: the arm is moving");
+  fb.qd.setZero();
+  run(0.1);
+  EXPECT_EQ(down.count("open"), 1u);
+}
+
+// Every stream call goes through the ownership guard: once someone else owns
+// the arm, nothing of ours reaches the stream even in disabled mode.
+TEST_F(StabilizerTest, StreamCallsGoThroughTheOwnershipGuard) {
+  arm_and_start();
+  const size_t guarded = guarded_calls;
+  run(0.1);
+  EXPECT_GT(guarded_calls, guarded);
+  refuse_guard = true; // as if a seizure landed just before the call
+  const size_t sent = down.poses.size();
+  run(0.6);
+  EXPECT_EQ(down.poses.size(), sent);
+  EXPECT_EQ(down.count("close"), 0u);
 }

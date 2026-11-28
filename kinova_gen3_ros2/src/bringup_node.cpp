@@ -484,6 +484,10 @@ int main(int argc, char **argv) {
        [&arbitration_server](const interface::Token &t) {
          return arbitration_server.release_if_owner(t);
        },
+       [&arbitration_server](const interface::Token &t,
+                             const std::function<void()> &f) {
+         return arbitration_server.as_owner(t, f);
+       },
        [&sup] { return sup.arm_ready(); },
        [&snap](JointFeedback &fb) { return snap.load(fb); },
        [logger = node->get_logger()](const std::string &m) {

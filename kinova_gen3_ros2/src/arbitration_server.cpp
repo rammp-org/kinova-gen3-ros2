@@ -116,15 +116,14 @@ void ArbitrationServer::on_acquire(
 void ArbitrationServer::on_release(
     const std::shared_ptr<ReleaseControl::Request> req,
     std::shared_ptr<ReleaseControl::Response> resp) {
-  {
-    std::lock_guard<std::mutex> own(own_m_);
-    if (!release_locked(req->token)) {
-      resp->released = false;
-      resp->message = "token does not match the current owner";
-      RCLCPP_WARN(node_->get_logger(),
-                  "release_control refused: token mismatch");
-      return;
-    }
+  // The event is delivered under own_m_ so a revoke cannot overtake it; the
+  // listener takes only its own leaf lock.
+  std::lock_guard<std::mutex> own(own_m_);
+  if (!release_locked(req->token)) {
+    resp->released = false;
+    resp->message = "token does not match the current owner";
+    RCLCPP_WARN(node_->get_logger(), "release_control refused: token mismatch");
+    return;
   }
   resp->released = true;
   resp->message = "";
@@ -167,6 +166,20 @@ ArbitrationServer::acquire_if_free(const std::string &owner_id) {
   return r;
 }
 
+bool ArbitrationServer::as_owner(const Token &token,
+                                 const std::function<void()> &f) {
+  std::lock_guard<std::mutex> own(own_m_);
+  {
+    std::lock_guard<std::mutex> l(m_);
+    if (!have_retained_ || token != retained_token_)
+      return false;
+  }
+  if (!arb_.status().owned) // e-stopped since (estop does not take own_m_)
+    return false;
+  f();
+  return true;
+}
+
 bool ArbitrationServer::release_if_owner(const Token &token) {
   std::lock_guard<std::mutex> own(own_m_);
   return release_locked(token);
@@ -179,11 +192,9 @@ void ArbitrationServer::on_revoke(
   // no lease.
   RCLCPP_WARN(node_->get_logger(), "operator revoke: %s",
               req->reason.empty() ? "(no reason given)" : req->reason.c_str());
-  {
-    std::lock_guard<std::mutex> own(own_m_);
-    arb_.revoke();
-    forget_token();
-  }
+  std::lock_guard<std::mutex> own(own_m_);
+  arb_.revoke();
+  forget_token();
   resp->revoked = true;
   resp->message = "";
   publish_status_if_changed();

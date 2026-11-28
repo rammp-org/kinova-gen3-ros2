@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New package `kinova_gen3_panel`: a web page and rclpy node (`arm_panel`) for testing the
+  arm through the arm node, with jogging, planned moves, an e-stop and live data. It has
+  no authentication and binds all interfaces by default; see `docs/panel.md`.
+
 ## 2.1.0 — 2026-11-16
 
 A minor release. The model can carry Kinova's sensor puck between the flange and the

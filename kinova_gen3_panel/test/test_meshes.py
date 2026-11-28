@@ -126,3 +126,25 @@ def test_resolve_never_raises(shares):
         raise OSError("x")
 
     assert resolve("/pkg/kortex_description/a", boom) is None
+
+
+@pytest.mark.parametrize("exc", [RuntimeError("x"), ImportError("no ament")])
+def test_resolve_swallows_any_share_of_error(exc):
+    def boom(name):
+        raise exc
+
+    assert resolve("/pkg/kortex_description/a", boom) is None
+
+
+def test_single_quoted_and_non_mesh_attrs():
+    urdf = (
+        "<mesh filename='package://p/a.dae'/>"
+        '<mesh scale="1 1 1" filename="package://p/b.dae"/>'
+        '<mesh x-filename="package://p/c.dae"/>'
+        '<foo filename="package://p/d.dae"/>'
+    )
+    out = rewrite_urls(urdf, lambda n: "/s/" + n)
+    assert "<mesh filename='/pkg/p/a.dae'/>" in out
+    assert 'filename="/pkg/p/b.dae"' in out
+    assert 'x-filename="package://p/c.dae"' in out
+    assert '<foo filename="package://p/d.dae"/>' in out

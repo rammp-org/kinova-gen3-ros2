@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import unquote
 
-_FILENAME = re.compile(r'(\bfilename=")([^"]*)(")')
+_FILENAME = re.compile(r"""(<mesh\b[^>]*?(?<![\w:-])filename=)(['"])(.*?)\2""")
 
 
 def share_of_ament(name: str) -> Optional[str]:
@@ -51,7 +51,7 @@ def known_shares(urdf: str, share_of: Callable[[str], Optional[str]]) -> dict:
     """Package name -> share dir for every package named by a mesh URL in the URDF."""
     out = {}
     for m in _FILENAME.finditer(urdf):
-        url = m.group(2)
+        url = m.group(3)
         if url.startswith("package://"):
             name = url[len("package://") :].partition("/")[0]
             share = share_of(name) if name else None
@@ -66,14 +66,14 @@ def known_shares(urdf: str, share_of: Callable[[str], Optional[str]]) -> dict:
 
 def rewrite_urls(urdf: str, share_of: Callable[[str], Optional[str]]) -> str:
     def sub(m):
-        url = m.group(2)
+        url = m.group(3)
         if url.startswith("package://"):
             url = "/pkg/" + url[len("package://") :]
         else:
             hit = _file_match(url, share_of)
             if hit:
                 url = f"/pkg/{hit[0]}/{hit[2]}"
-        return m.group(1) + url + m.group(3)
+        return m.group(1) + m.group(2) + url + m.group(2)
 
     return _FILENAME.sub(sub, urdf)
 
@@ -94,5 +94,5 @@ def resolve(url_path: str, share_of: Callable[[str], Optional[str]]) -> Optional
         root = Path(share).resolve()
         f = (root / rel).resolve()
         return f if f.is_relative_to(root) and f.is_file() else None
-    except (ValueError, OSError):
+    except Exception:
         return None

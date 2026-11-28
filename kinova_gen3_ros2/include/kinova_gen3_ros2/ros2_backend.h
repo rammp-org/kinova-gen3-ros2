@@ -1,6 +1,7 @@
 // kinova_gen3_ros2/include/kinova_gen3_ros2/ros2_backend.h
 #pragma once
 #include <chrono>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -32,6 +33,12 @@ public:
   Ros2Backend(rclcpp::Node::SharedPtr node,
               std::vector<std::string> joint_names);
   void set_command_sink(kinova::interface::CommandSink *sink) { sink_ = sink; }
+  // Supervisor::joint_limits_status, so a goal refused while a joint is past
+  // its limit is logged with the reason. Unset: no limits check here.
+  void
+  set_limits_status(std::function<kinova::interface::JointLimitsStatus()> f) {
+    limits_status_ = std::move(f);
+  }
   // Null until bringup wires it -- and null is a real configuration, not an
   // omission: a robot with no gripper publishes seven joints exactly as before
   // this tier.
@@ -87,6 +94,7 @@ private:
   // Feedback older than this reads STALE: 100 publishes at the pump's 100 Hz.
   static constexpr double kArmStaleAfterS = 1.0;
   kinova::interface::CommandSink *sink_ = nullptr;
+  std::function<kinova::interface::JointLimitsStatus()> limits_status_;
   kinova::interface::GripperSink *gripper_ = nullptr;
   std::vector<std::string> arm_joint_names_; // kNumJoints, chain order
   std::string gripper_joint_name_;

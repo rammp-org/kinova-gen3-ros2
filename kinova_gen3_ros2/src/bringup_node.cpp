@@ -25,6 +25,7 @@
 #include "kinova_gen3_ros2/contact_params.h"
 #include "kinova_gen3_ros2/contact_server.h"
 #include "kinova_gen3_ros2/gripper_server.h"
+#include "kinova_gen3_ros2/joint_limits_server.h"
 #include "kinova_gen3_ros2/link_server.h"
 #include "kinova_gen3_ros2/speed_scale_param.h"
 #include "kinova_gen3_ros2/stream_server.h"
@@ -436,6 +437,18 @@ int main(int argc, char **argv) {
   preset_server.set_command_sink(&arb);
   poses_server.set_command_sink(&arb);
   jcs_server.set_command_sink(&arb);
+  // A goal refused while a joint is past its limit is a plain reject in the
+  // driver; these log (or settle) it with the reason.
+  const auto limits_status = [&sup] { return sup.joint_limits_status(); };
+  backend->set_limits_status(limits_status);
+  goto_server.set_limits_status(limits_status);
+  jc_server.set_limits_status(limits_status);
+  preset_server.set_limits_status(limits_status);
+  poses_server.set_limits_status(limits_status);
+  jcs_server.set_limits_status(limits_status);
+  // The e-stop latch lives in the Arbiter; the Supervisor reads it to refuse
+  // /recover_joint_limits and skip the startup jog. Before sup.start().
+  sup.set_estop_probe([&arb] { return arb.estopped(); });
 
   // The link to the arm: connects (retrying forever while the arm is off or
   // the link is down), runs the RT loop, and on a fault hands the arm back to
@@ -449,6 +462,11 @@ int main(int argc, char **argv) {
   kinova_gen3_ros2::LinkServer link_server(node, link,
                                            use_sim ? std::string("sim") : ip,
                                            g_stop, std::move(clear_contact));
+  // Joints past their limits: /recover_joint_limits and the "Joint limits"
+  // diagnostics task.
+  kinova_gen3_ros2::JointLimitsServer joint_limits_server(
+      node, [&sup] { return sup.recover_joint_limits(); }, limits_status,
+      g_stop);
 
   // A signal during setup is a requested stop: do not connect to the arm.
   if (g_stop.load()) {
@@ -499,7 +517,8 @@ int main(int argc, char **argv) {
       "/control_status; "
       "streaming: /open_stream, /close_stream, /list_controllers, /setpoint/*, "
       "/stream_status; gripper: /setpoint/gripper, /gripper_state; "
-      "link: /clear_faults; contact: /set_contact_thresholds",
+      "link: /clear_faults, /recover_joint_limits; contact: "
+      "/set_contact_thresholds",
       use_sim ? "sim" : "real", mode_str.c_str());
   RCLCPP_INFO(node->get_logger(),
               "max_ref_speed [rad/s] = %.2f %.2f %.2f %.2f %.2f %.2f %.2f (%s)",

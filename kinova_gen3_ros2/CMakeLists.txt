@@ -94,6 +94,15 @@ ament_target_dependencies(link_server
   rclcpp std_srvs diagnostic_msgs diagnostic_updater)
 target_link_libraries(link_server kinova_lowlevel::kinova_lowlevel)
 
+# The ROS face of core's joint-limit recovery: /recover_joint_limits and the
+# "Joint limits" /diagnostics entry. Holds two callables onto the Supervisor.
+add_library(joint_limits_server src/joint_limits_server.cpp)
+target_include_directories(joint_limits_server PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+ament_target_dependencies(joint_limits_server
+  rclcpp std_srvs diagnostic_msgs diagnostic_updater)
+target_link_libraries(joint_limits_server kinova_lowlevel::kinova_lowlevel)
+
 # The ROS face of core's contact detector: /set_contact_thresholds, the
 # "Contact detection" /diagnostics entry and the opt-in
 # /contact_monitor/residual debug topic, plus the read-only startup
@@ -118,7 +127,8 @@ ament_target_dependencies(kinova_gen3_node rclcpp rclcpp_action rammp_arm_interf
 target_link_libraries(kinova_gen3_node
   ros2_backend robot_description planned_move_servers goal_router curobo_plan_client
   message_mapping arbitration_server stream_server gripper_server link_server
-  contact_server speed_scale_param kinova_lowlevel::kinova_lowlevel)
+  joint_limits_server contact_server speed_scale_param
+  kinova_lowlevel::kinova_lowlevel)
 option(KINOVA_ENABLE_KORTEX "Link the real KortexTransport path" OFF)
 if(NOT KINOVA_ENABLE_KORTEX)
   target_compile_definitions(kinova_gen3_node PRIVATE KINOVA_NO_KORTEX)
@@ -155,6 +165,11 @@ if(BUILD_TESTING)
   ament_add_gtest(link_server_test test/link_server_test.cpp)
   target_link_libraries(link_server_test link_server)
   ament_target_dependencies(link_server_test
+    rclcpp std_srvs diagnostic_msgs diagnostic_updater)
+
+  ament_add_gtest(joint_limits_server_test test/joint_limits_server_test.cpp)
+  target_link_libraries(joint_limits_server_test joint_limits_server)
+  ament_target_dependencies(joint_limits_server_test
     rclcpp std_srvs diagnostic_msgs diagnostic_updater)
 
   ament_add_gtest(contact_server_test test/contact_server_test.cpp)

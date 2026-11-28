@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -65,6 +66,12 @@ public:
   virtual ~PlannedMoveServer() = default;
 
   void set_command_sink(kinova::interface::CommandSink *sink) { sink_ = sink; }
+  // Supervisor::joint_limits_status: a goal refused while a joint is past its
+  // limit says why. Unset: no limits check here.
+  void
+  set_limits_status(std::function<kinova::interface::JointLimitsStatus()> f) {
+    limits_status_ = std::move(f);
+  }
 
   // --- ActionServerPort (execution phase, supervisor sampler thread via
   // router) ---
@@ -205,6 +212,12 @@ private:
       RCLCPP_WARN(node_->get_logger(), "rejecting goal: %s", why->c_str());
       return rclcpp_action::GoalResponse::REJECT;
     }
+    // A joint past its limit: refused now, with the driver's reason.
+    if (limits_status_)
+      if (auto why = limits_rejection(limits_status_())) {
+        RCLCPP_WARN(node_->get_logger(), "rejecting goal: %s", why->c_str());
+        return rclcpp_action::GoalResponse::REJECT;
+      }
     if (auto why = validate(*goal)) { // fail loud
       RCLCPP_WARN(node_->get_logger(), "rejecting goal: %s", why->c_str());
       return rclcpp_action::GoalResponse::REJECT;
@@ -356,8 +369,13 @@ private:
         kinova::interface::GoalResponse::kAccept) {
       // A contact stop that latched while the goal was planning: say so, with
       // its own code, rather than a bare invalid goal.
+      std::optional<std::string> limits;
+      if (limits_status_)
+        limits = limits_rejection(limits_status_());
       if (auto why = contact_rejection(sink_->on_query_contact()))
         settle_local(gh, kContactStop, *why);
+      else if (limits)
+        settle_local(gh, kInvalidGoal, *limits);
       else
         settle_local(gh, kInvalidGoal,
                      "supervisor rejected planned trajectory");
@@ -433,6 +451,7 @@ private:
   // The model's arm joints in chain order: what a plan's joint_names must be.
   std::vector<std::string> arm_joint_names_;
   kinova::interface::CommandSink *sink_ = nullptr;
+  std::function<kinova::interface::JointLimitsStatus()> limits_status_;
   typename rclcpp_action::Server<ActionT>::SharedPtr server_;
   // cancel_requested latches a cancel that arrived before the supervisor owned
   // the goal, so start_execution() can re-issue it once the handover is done.

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `/recover_joint_limits` (`std_srvs/Trigger`, no token) and a `Joint limits`
+  diagnostics task, for driver joint-limit recovery (rammp-deployments#147). The
+  driver refuses goals and stream opens while a joint is past its limit; the node logs
+  the reason on a goal refusal, a GoTo goal that was planning settles INVALID_GOAL
+  with it, and a stream open carries it. The startup jog (first connect, at most
+  0.15 rad) needs no call. Needs the driver with joint-limit recovery.
+- New package `kinova_gen3_recovery`: the `arm_recovery` system engine for the
+  rammp-orchestrator. It reads `/diagnostics`, shows a "Recover arm" button through
+  the UI bridge, and calls `/clear_faults` and `/recover_joint_limits` until every arm
+  task is OK. Until rammp-orchestrator#9 lands nothing calls it automatically.
+
 ## 2.1.0 — 2026-11-16
 
 A minor release. The model can carry Kinova's sensor puck between the flange and the

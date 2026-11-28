@@ -2,7 +2,10 @@
 
 Serves the arm node's control and stream services, publishes the latched
 /control_status and /stream_status, and records every /setpoint/* and /estop
-message with its time.monotonic() arrival time.
+message with its time.monotonic() arrival time. Also: the global_speed_scale and
+preset_names parameters (its own parameter services), /diagnostics, the
+contact-threshold service, and on request the planned-move actions, the URDF and
+cuRobo's collision model.
 """
 
 import os
@@ -17,11 +20,22 @@ from rammp_arm_interfaces.msg import (
     StreamStatus,
     TwistSetpoint,
 )
-from rammp_arm_interfaces.srv import CloseStream, ListControllers, OpenStream
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+from rammp_arm_interfaces.action import GoToEEPose, GoToJointConfig, GoToPreset
+from rammp_arm_interfaces.srv import (
+    CloseStream,
+    ListControllers,
+    OpenStream,
+    SetContactThresholds,
+)
 from rammp_common_interfaces.msg import ControlStatus, EStop
 from rammp_common_interfaces.srv import AcquireControl, ReleaseControl
+from rcl_interfaces.msg import SetParametersResult
+from rclpy.action import ActionServer, CancelResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 LATCHED = QoSProfile(
@@ -72,6 +86,14 @@ class FakeArm(Node):
         self.token = bytes(16)
         self.stream = ""  # open controller, "" when closed
         self._extra = []
+        self._actions = []
+        self.speed_scale = 1.0
+        self.contact_profile = "default"
+        self.contact_refusal = ""  # refuse /set_contact_thresholds with this text
+        self.goal_duration_s = 1.0
+        self.goal_error = (0, "")  # (error_code, error_string) of the next goals
+        self._latched = {}  # topic -> publisher, created on first publish
+        self._cb = ReentrantCallbackGroup()
 
         self._status_pub = self.create_publisher(
             ControlStatus, "/control_status", LATCHED
@@ -95,6 +117,14 @@ class FakeArm(Node):
             GripperSetpoint, "/setpoint/gripper", self._on_gripper, SETPOINT
         )
         self.create_subscription(EStop, "/estop", self._on_estop, ESTOP)
+        self.create_service(
+            SetContactThresholds, "/set_contact_thresholds", self._set_contact
+        )
+        self.declare_parameter("global_speed_scale", 1.0)
+        self.declare_parameter("preset_names", ["pour"])  # home, rest are implied
+        self.add_on_set_parameters_callback(self._on_set_params)
+        self._diag_pub = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
+        self.create_timer(0.1, self._publish_diag)
         self._publish_status()
         self._publish_stream()
 
@@ -133,6 +163,40 @@ class FakeArm(Node):
 
     def add_trigger(self, name):
         self._extra.append(self.create_service(Trigger, name, self._trigger(name)))
+
+    def add_planned_moves(self):
+        """The arm node's planned-move actions, plus a cuRobo action for discovery."""
+        for t, name in (
+            (GoToPreset, "/go_to_preset"),
+            (GoToJointConfig, "/go_to_joint_config"),
+            (GoToEEPose, "/go_to_ee_pose"),
+            (GoToJointConfig, "/rammp_curobo/plan_to_joints"),
+        ):
+            self._actions.append(
+                ActionServer(
+                    self,
+                    t,
+                    name,
+                    self._executor_for(t, name),
+                    cancel_callback=self._on_cancel,
+                    callback_group=self._cb,
+                )
+            )
+
+    def destroy_node(self):
+        for a in self._actions:  # destroy_node leaves action servers in the graph
+            a.destroy()
+        super().destroy_node()
+
+    def publish_latched(self, topic, text):
+        """A latched std_msgs/String, e.g. /arm/robot_description."""
+        if topic not in self._latched:
+            self._latched[topic] = self.create_publisher(String, topic, LATCHED)
+        self._latched[topic].publish(String(data=text))
+
+    def goals(self):
+        with self._lock:
+            return [c for c in self.calls if c.name.startswith("goal:")]
 
     # ---- services
 
@@ -225,7 +289,94 @@ class FakeArm(Node):
 
         return cb
 
+    def _set_contact(self, req, resp):
+        with self._lock:
+            self._record("set_contact_thresholds", req)
+            ok = bytes(req.token) == self.token and self.owner != ""
+            if not ok:
+                resp.accepted, resp.message = False, "not authorized"
+            elif self.contact_refusal:
+                resp.accepted, resp.message = False, self.contact_refusal
+            else:
+                resp.accepted = True
+                self.contact_profile = {0: "default", 1: "sensitive", 2: "loose"}.get(
+                    req.profile, "custom"
+                )
+        return resp
+
+    def _on_set_params(self, params):
+        with self._lock:
+            self._record("set_parameters", {p.name: p.value for p in params})
+            for p in params:
+                if p.name == "global_speed_scale":
+                    if not 0.01 <= p.value <= 1.0:
+                        return SetParametersResult(
+                            successful=False, reason="must be in [0.01, 1.0]"
+                        )
+                    self.speed_scale = p.value
+        return SetParametersResult(successful=True)
+
+    def _on_cancel(self, handle):
+        with self._lock:
+            self._record("cancel", None)
+        return CancelResponse.ACCEPT
+
+    def _executor_for(self, action, name):
+        def execute(handle):
+            with self._lock:
+                self._record("goal:" + name, handle.request)
+                authorized = bytes(handle.request.token) == self.token and self.owner
+                duration, (code, text) = self.goal_duration_s, self.goal_error
+            result = action.Result()
+            if not authorized:
+                handle.abort()
+                result.error_code, result.error_string = -8, "not authorized"
+                return result
+            fb = action.Feedback(phase="planning", planner_state="searching")
+            handle.publish_feedback(fb)
+            end = time.monotonic() + duration
+            while time.monotonic() < end:
+                if handle.is_cancel_requested:
+                    handle.canceled()
+                    result.error_code, result.error_string = -6, "canceled"
+                    return result
+                left = (end - time.monotonic()) / duration
+                handle.publish_feedback(
+                    action.Feedback(phase="executing", fraction_complete=1.0 - left)
+                )
+                time.sleep(0.05)
+            result.error_code, result.error_string = code, text
+            if code == 0:
+                handle.succeed()
+            else:
+                handle.abort()
+            return result
+
+        return execute
+
     # ---- topics
+
+    def _publish_diag(self):
+        with self._lock:
+            scale, profile = self.speed_scale, self.contact_profile
+
+        def status(name, level, message, **kv):
+            return DiagnosticStatus(
+                name="kinova_gen3_node: " + name,
+                level=bytes([level]),
+                message=message,
+                values=[KeyValue(key=k, value=str(v)) for k, v in kv.items()],
+            )
+
+        self._diag_pub.publish(
+            DiagnosticArray(
+                status=[
+                    status("Speed scale", 0, f"{scale:g}", global_speed_scale=scale),
+                    status("Contact detection", 0, "armed", profile=profile),
+                    status("Arm link", 0, "cyclic at 1 kHz"),
+                ]
+            )
+        )
 
     def _publish_status(self):
         with self._lock:

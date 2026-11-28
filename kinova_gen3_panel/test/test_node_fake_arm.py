@@ -34,6 +34,7 @@ from ws_client import connect  # noqa: E402
 WEB = Path(__file__).resolve().parent.parent / "web"
 JOG = {"t": "jog", "target": "joint", "axis": 0, "dir": 1, "frame": "mount"}
 BOUND = 0.20
+OPTIONAL_SERVICES = {"/recover_joint_limits"}  # the fake serves it on request
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -70,11 +71,11 @@ class Page:
     def of(self, t):
         return [m for _, m in self.msgs if m.get("t") == t]
 
-    async def wait(self, pred, timeout=3.0, what="message"):
+    async def wait(self, pred, timeout=3.0, what="message", since=0.0):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            for _, m in self.msgs:
-                if pred(m):
+            for t, m in list(self.msgs):
+                if t >= since and pred(m):
                     return m
             await asyncio.sleep(0.01)
         raise AssertionError(f"no {what} within {timeout} s; got {self.summary()}")
@@ -112,7 +113,7 @@ async def wait_until(pred, timeout=3.0, what="condition"):
 
 
 @asynccontextmanager
-async def rig(**params):
+async def rig(share_of=None, **params):
     params = {
         "host": "127.0.0.1",
         "port": 0,
@@ -121,12 +122,13 @@ async def rig(**params):
         **params,
     }
     fake = FakeArm()
-    fexec = MultiThreadedExecutor(num_threads=2)
+    fexec = MultiThreadedExecutor(num_threads=4)
     fexec.add_node(fake)
     th = threading.Thread(target=fexec.spin, daemon=True)
     th.start()
     panel = ArmPanel(
         static_root=WEB,
+        share_of=share_of,
         parameter_overrides=[Parameter(k, value=v) for k, v in params.items()],
     )
     port = await panel.start()
@@ -140,7 +142,11 @@ async def rig(**params):
 
     try:
         await wait_until(
-            lambda: all(c.service_is_ready() for c in panel.clients)
+            lambda: all(
+                c.service_is_ready()
+                for c in panel.clients
+                if c.srv_name not in OPTIONAL_SERVICES
+            )
             and fake.count_publishers("/setpoint/joint_velocity") > 0
             and fake.count_publishers("/estop") > 0
             and panel.count_publishers("/control_status") > 0,
@@ -445,18 +451,6 @@ def test_features_light_up():
     run(main())
 
 
-def test_not_implemented_messages_answer():
-    async def main():
-        async with rig() as (fake, panel, page):
-            p = await page()
-            await p.send({"t": "gripper", "position": 0.5})
-            e = await p.wait(lambda m: m["t"] == "event", what="event")
-            assert e["text"] == "not implemented yet"
-            assert fake.snapshot() == [] and fake.count("acquire") == 0
-
-    run(main())
-
-
 def moves_after(fake, t):
     return any(
         nonzero(s)
@@ -608,5 +602,471 @@ def test_disconnect_release_needs_viewer_key_up():
             await b.jog(0.6, b_jog)
             assert fake.count("acquire") == 2
             assert moves_after(fake, t1)
+
+    run(main())
+
+
+# ---------------------------------------------------------------- 6b features
+
+
+def event_with(text):
+    return lambda m: m["t"] == "event" and text in m["text"]
+
+
+def state_where(pred):
+    return lambda m: m["t"] == "state" and pred(m)
+
+
+async def planned(fake, p):
+    """Turn on the planned-move actions and wait until the page sees them."""
+    fake.add_planned_moves()
+    await p.wait(
+        lambda m: (
+            m["t"] in ("features", "hello") and m["features"]["planned_moves"]["ok"]
+        ),
+        timeout=4.0,
+        what="planned_moves feature",
+    )
+
+
+GOAL = {"t": "goal", "kind": "preset", "name": "home", "speed": 0.3}
+
+
+def goal_phase(phase):
+    return state_where(lambda m: m["goal"] is not None and m["goal"]["phase"] == phase)
+
+
+def test_speed_scale_lower_free_raise_needs_control():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await p.wait(state_where(lambda m: m["speed_scale"] == 1.0))
+            await p.send({"t": "speed_scale", "value": 0.5})
+            await wait_until(lambda: fake.speed_scale == 0.5, what="lowered")
+            assert fake.count("acquire") == 0
+            await p.wait(state_where(lambda m: m["speed_scale"] == 0.5))
+            t0 = time.monotonic()
+            await p.send({"t": "speed_scale", "value": 0.8})
+            await wait_until(lambda: fake.speed_scale == 0.8, what="raised")
+            assert fake.count("acquire") == 1
+            sets = [c.req for c in fake.snapshot("calls") if c.name == "set_parameters"]
+            assert sets == [{"global_speed_scale": 0.5}, {"global_speed_scale": 0.8}]
+            # The arm's refusal text reaches the page.
+            await p.send({"t": "speed_scale", "value": 0.005})
+            await p.wait(event_with("[0.01, 1.0]"), since=t0, what="refusal")
+            assert fake.speed_scale == 0.8
+
+    run(main())
+
+
+def test_gripper_needs_control():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            v = await page()
+            await p.send({"t": "gripper", "position": 0.7})
+            await wait_until(
+                lambda: any(s.topic == "/setpoint/gripper" for s in fake.snapshot()),
+                what="gripper setpoint",
+            )
+            assert fake.count("acquire") == 1
+            (g,) = [s for s in fake.snapshot() if s.topic == "/setpoint/gripper"]
+            assert g.values == pytest.approx((0.7, 1.0, 0.5))
+            assert g.token == fake.token and fake.owner == "arm_panel"
+            # A viewer is asked first and commands nothing.
+            await v.send({"t": "gripper", "position": 0.1})
+            c = await v.wait(lambda m: m["t"] == "confirm", what="viewer confirm")
+            assert "Another browser" in c["text"]
+            await asyncio.sleep(0.2)
+            assert (
+                len([s for s in fake.snapshot() if s.topic == "/setpoint/gripper"]) == 1
+            )
+
+    run(main())
+
+
+def test_goal_progress_and_result():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await p.send(GOAL)
+            await p.wait(event_with("cuRobo isn't running"), what="no planner")
+            assert fake.count("acquire") == 0
+            await planned(fake, p)
+            await p.send({"t": "mode", "mode": "soft"})
+            t0 = time.monotonic()
+            await p.send(GOAL)
+            await p.wait(goal_phase("executing"), since=t0, what="executing")
+            run_ = await p.wait(
+                state_where(
+                    lambda m: m["goal"] and 0.2 < (m["goal"]["fraction"] or 0) < 0.9
+                ),
+                since=t0,
+                what="progress",
+            )
+            assert run_["goal"]["kind"] == "preset"
+            done = await p.wait(goal_phase("done"), since=t0, what="done")
+            assert done["goal"]["status"] == "succeeded"
+            (g,) = fake.goals()
+            assert g.name == "goal:/go_to_preset"
+            r = g.req
+            assert r.preset_name == "home" and r.sender_id == "arm_panel"
+            assert bytes(r.token) == fake.token
+            assert r.speed_scale == pytest.approx(0.3)
+            assert (r.control_mode, r.gains.profile) == (1, 1)  # soft
+            # A failed goal shows the planner's error.
+            fake.goal_error = (-7, "no collision-free path")
+            t1 = time.monotonic()
+            await p.send(GOAL)
+            done = await p.wait(goal_phase("done"), since=t1, what="failed goal")
+            assert done["goal"]["status"] == "failed"
+            assert "no collision-free path" in done["goal"]["text"]
+            assert "-7" in done["goal"]["text"]
+
+    run(main())
+
+
+def test_joint_and_pose_goal_fields():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await planned(fake, p)
+            fake.goal_duration_s = 0.2
+            joints = [0.1, 0.2, 0.3, -1.0, 0.0, 0.5, 1.5]
+            t0 = time.monotonic()
+            await p.send({"t": "goal", "kind": "joints", "joints": joints, "speed": 1})
+            await p.wait(goal_phase("done"), since=t0, what="joint goal")
+            t1 = time.monotonic()
+            pose = {"xyz": [0.4, -0.1, 0.3], "quat_xyzw": [0.0, 0.0, 0.0, 1.0]}
+            await p.send(
+                {
+                    "t": "goal",
+                    "kind": "pose",
+                    "pose": pose,
+                    "hold": "level",
+                    "speed": 0.5,
+                }
+            )
+            await p.wait(goal_phase("done"), since=t1, what="pose goal")
+            gj, gp = fake.goals()
+            assert gj.name == "goal:/go_to_joint_config"
+            assert list(gj.req.target_joints) == pytest.approx(joints)
+            assert (gj.req.control_mode, gj.req.gains.profile) == (0, 0)  # position
+            assert gp.name == "goal:/go_to_ee_pose"
+            t = gp.req.target
+            assert t.header.frame_id == "arm_mount"
+            assert (t.pose.position.x, t.pose.position.y, t.pose.position.z) == (
+                pytest.approx(0.4),
+                pytest.approx(-0.1),
+                pytest.approx(0.3),
+            )
+            assert t.pose.orientation.w == pytest.approx(1.0)
+            assert gp.req.orientation_hold == 1  # HOLD_LEVEL
+
+    run(main())
+
+
+def test_goal_cancel_on_disconnect():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await planned(fake, p)
+            fake.goal_duration_s = 5.0
+            await p.send(GOAL)
+            await p.wait(goal_phase("executing"), what="executing")
+            await p.close()
+            await wait_until(lambda: fake.count("cancel") == 1, what="cancel")
+            await wait_until(lambda: fake.count("release") == 1, what="release")
+            q = await page()
+            st = await q.wait(state_where(lambda m: True))
+            assert st["goal"]["phase"] == "done"
+            assert st["goal"]["status"] == "canceled"
+
+    run(main())
+
+
+def test_cancel_goal_and_takeover_cancel():
+    async def main():
+        async with rig() as (fake, panel, page):
+            a = await page()
+            b = await page()
+            await planned(fake, a)
+            fake.goal_duration_s = 5.0
+            await a.send(GOAL)
+            await a.wait(goal_phase("executing"), what="executing")
+            await b.send({"t": "cancel_goal"})  # a stop works from any browser
+            done = await a.wait(goal_phase("done"), what="canceled")
+            assert done["goal"]["status"] == "canceled"
+            assert fake.count("cancel") == 1
+            t1 = time.monotonic()
+            await a.send(GOAL)
+            await a.wait(goal_phase("executing"), since=t1, what="second goal")
+            await b.send({"t": "take_control", "force": True})
+            await wait_until(lambda: fake.count("cancel") == 2, what="takeover cancel")
+            await a.wait(event_with("Another browser took control"), since=t1)
+            done = await b.wait(goal_phase("done"), since=t1, what="canceled again")
+            assert done["goal"]["status"] == "canceled"
+
+    run(main())
+
+
+def test_goal_refused_while_jogging_and_jog_refused_during_goal():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await planned(fake, p)
+            await p.jog(0.5)
+            await p.send(GOAL)
+            await p.wait(event_with("Stop jogging first"), what="goal refused")
+            await p.send({"t": "jog_stop"})
+            await wait_until(lambda: fake.stream == "", 3.0, "stream closed")
+            await asyncio.sleep(0.1)
+            assert fake.goals() == []
+            fake.goal_duration_s = 1.0
+            opens = fake.count("open")
+            t0 = time.monotonic()
+            await p.send(GOAL)
+            await p.wait(goal_phase("executing"), since=t0, what="executing")
+            await p.jog(1.5)  # held through the goal's end
+            await p.wait(event_with("planned move is running"), since=t0)
+            assert fake.count("open") == opens
+            assert not moves_after(fake, t0)
+            await p.wait(goal_phase("done"), since=t0, what="done")
+            # The key held through the goal must come up before it jogs.
+            await p.wait(event_with("Release the key to jog again"), since=t0)
+            assert not moves_after(fake, t0)
+            await p.send({"t": "jog_stop"})
+            t1 = time.monotonic()
+            await p.jog(0.5)
+            assert moves_after(fake, t1)
+
+    run(main())
+
+
+def test_goal_busy_blocks_idle_release():
+    async def main():
+        async with rig() as (fake, panel, page):  # idle_release_s 1.0
+            p = await page()
+            await planned(fake, p)
+            fake.goal_duration_s = 2.0
+            t0 = time.monotonic()
+            await p.send(GOAL)
+            await p.wait(goal_phase("done"), timeout=4.0, since=t0, what="done")
+            assert fake.count("release") == 0
+            await wait_until(lambda: fake.count("release") == 1, 3.0, "idle release")
+
+    run(main())
+
+
+def test_contact_profile_refusal_text_shown():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            fake.contact_refusal = "loose needs a calibrated payload"
+            await p.send({"t": "contact_profile", "profile": "loose"})
+            await p.wait(event_with("loose needs a calibrated payload"), what="refusal")
+            (c,) = [
+                c for c in fake.snapshot("calls") if c.name == "set_contact_thresholds"
+            ]
+            assert c.req.profile == 2 and bytes(c.req.token) == fake.token
+            assert fake.count("acquire") == 1
+            fake.contact_refusal = ""
+            await p.send({"t": "contact_profile", "profile": "sensitive"})
+            await p.wait(
+                state_where(
+                    lambda m: m["contact"] and m["contact"]["profile"] == "sensitive"
+                ),
+                what="sensitive in state",
+            )
+
+    run(main())
+
+
+def test_clear_faults_no_token():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await p.send({"t": "clear_faults"})
+            await wait_until(lambda: fake.count("clear_faults") == 1, what="clear")
+            await p.wait(event_with("Faults cleared"), what="clear event")
+            assert fake.count("acquire") == 0
+            # Recover joint limits: only when the service exists.
+            await p.send({"t": "recover_joint_limits"})
+            await p.wait(event_with("isn't available"), what="unavailable")
+            fake.add_trigger("/recover_joint_limits")
+            await p.wait(
+                lambda m: (
+                    m["t"] == "features" and m["features"]["recover_joint_limits"]["ok"]
+                ),
+                timeout=3.0,
+            )
+            await p.send({"t": "recover_joint_limits"})
+            await wait_until(
+                lambda: fake.count("/recover_joint_limits") == 1, what="recover"
+            )
+
+    run(main())
+
+
+COLLISION = {
+    "version": 1,
+    "frame": "arm_mount",
+    "world_name": "bench",
+    "sphere_buffer": 0.005,
+    "spheres": [{"link": "arm_base_link", "center": [0, 0, 0.1], "radius": 0.06}],
+    "world": [
+        {
+            "name": "table",
+            "layer": "static",
+            "type": "cuboid",
+            "dims": [1.0, 0.6, 0.02],
+            "pose": [0.5, 0.0, -0.01, 1.0, 0.0, 0.0, 0.0],
+        }
+    ],
+}
+CM_TOPIC = "/rammp_curobo/collision_model"
+
+
+def test_collision_model_forwarded():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            assert p.of("hello")[0]["collision_model"] is None
+            fake.publish_latched(CM_TOPIC, json.dumps(COLLISION))
+            m = await p.wait(lambda m: m["t"] == "collision_model", what="model")
+            assert m["model"] == COLLISION
+            q = await page()
+            assert q.of("hello")[0]["collision_model"] == COLLISION
+            t0 = time.monotonic()
+            fake.publish_latched(CM_TOPIC, "{not json")
+            await p.wait(event_with("collision model"), since=t0, what="bad model")
+            fake.publish_latched(CM_TOPIC, json.dumps({**COLLISION, "spheres": "x"}))
+            await asyncio.sleep(0.3)
+            assert [m for m in p.of("collision_model")] == [m]  # nothing forwarded
+            moved = {**COLLISION, "world": []}
+            fake.publish_latched(CM_TOPIC, json.dumps(moved))
+            m2 = await p.wait(
+                lambda m: m["t"] == "collision_model" and m["model"]["world"] == [],
+                what="second model",
+            )
+            assert m2["model"]["world_name"] == "bench"
+            await p.jog(0.3)  # the node is alive and still jogs
+            assert any(nonzero(s) for s in fake.snapshot())
+
+    run(main())
+
+
+def urdf_with(share):
+    return (
+        '<robot name="r"><link name="arm_mount"/>'
+        '<link name="a"><visual><geometry>'
+        '<mesh filename="package://kinova_gen3_description/meshes/base.stl"/>'
+        "</geometry></visual><collision><geometry>"
+        f'<mesh filename="file://{share}/kinova_gen3_description/meshes/base.stl"/>'
+        "</geometry></collision></link></robot>"
+    )
+
+
+def fake_shares(tmp_path):
+    share = tmp_path / "share"
+    meshes_dir = share / "kinova_gen3_description" / "meshes"
+    meshes_dir.mkdir(parents=True)
+    (meshes_dir / "base.stl").write_bytes(b"solid base")
+    (share / "other_pkg").mkdir()
+    (share / "other_pkg" / "secret.txt").write_text("secret")
+    (tmp_path / "outside.txt").write_text("outside")
+
+    def share_of(name):
+        d = share / name
+        return str(d) if d.is_dir() else None
+
+    return share, share_of
+
+
+def test_urdf_in_hello_rewritten(tmp_path):
+    share, share_of = fake_shares(tmp_path)
+
+    async def main():
+        async with rig(share_of=share_of) as (fake, panel, page):
+            p = await page()
+            assert p.of("hello")[0]["urdf"] == ""
+            fake.publish_latched("/arm/robot_description", urdf_with(share))
+            h = await p.wait(
+                lambda m: m["t"] == "hello" and m["urdf"], what="hello with urdf"
+            )
+            assert h["client"] == p.of("hello")[0]["client"]
+            assert "package://" not in h["urdf"] and "file://" not in h["urdf"]
+            assert h["urdf"].count("/pkg/kinova_gen3_description/meshes/base.stl") == 2
+            q = await page()
+            assert q.of("hello")[0]["urdf"] == h["urdf"]
+
+    run(main())
+
+
+async def http_get(port, target):
+    r, w = await asyncio.open_connection("127.0.0.1", port)
+    w.write(f"GET {target} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+    data = await r.read()
+    w.close()
+    head, _, body = data.partition(b"\r\n\r\n")
+    return int(head.split()[1]), body
+
+
+def test_mesh_route_serves_file_and_404s_traversal(tmp_path):
+    share, share_of = fake_shares(tmp_path)
+
+    async def main():
+        async with rig(share_of=share_of) as (fake, panel, page):
+            fake.publish_latched("/arm/robot_description", urdf_with(share))
+            p = await page()
+            await p.wait(lambda m: m["t"] == "hello" and m["urdf"], what="urdf")
+            port = p.c.writer.get_extra_info("peername")[1]
+            url = "/pkg/kinova_gen3_description/meshes/base.stl"
+            assert await http_get(port, url) == (200, b"solid base")
+            for bad in (
+                "/pkg/kinova_gen3_description/../other_pkg/secret.txt",
+                "/pkg/kinova_gen3_description/%2e%2e/%2e%2e/outside.txt",
+                "/pkg/kinova_gen3_description/meshes/nope.stl",
+                "/pkg/other_pkg/secret.txt",  # a package the URDF doesn't name
+            ):
+                assert (await http_get(port, bad))[0] == 404, bad
+
+    run(main())
+
+
+def test_presets_listed():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            assert p.of("hello")[0]["presets"] == ["home", "rest"]
+            fake.add_planned_moves()
+            h = await p.wait(
+                lambda m: m["t"] == "hello" and "pour" in m["presets"],
+                timeout=4.0,
+                what="hello with presets",
+            )
+            assert h["presets"] == ["home", "rest", "pour"]
+
+    run(main())
+
+
+def test_diag_table_at_1hz():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await asyncio.sleep(3.2)
+            diags = p.of("diag")
+            assert 2 <= len(diags) <= 4, len(diags)
+            names = {d["name"] for d in diags[-1]["items"]}
+            assert "kinova_gen3_node: Arm link" in names
+            item = next(d for d in diags[-1]["items"] if d["name"].endswith("Arm link"))
+            assert item == {
+                "name": "kinova_gen3_node: Arm link",
+                "level": 0,
+                "message": "cyclic at 1 kHz",
+            }
+            st = p.of("state")[-1]
+            assert st["link"] == {"level": 0, "message": "cyclic at 1 kHz"}
+            assert st["contact"]["profile"] == "default"
 
     run(main())

@@ -12,6 +12,9 @@ Threading:
 - Service calls use call_async with a bounded timeout; their handlers run once,
   under the lock. Anything for the page goes through _emit, which hands it to
   the asyncio loop with call_soon_threadsafe.
+- Planned moves (one goal at a time) use the ActionClient futures the same way:
+  every callback takes the lock and checks the goal's sequence number, and the
+  send and the cancel each have a bounded wait.
 """
 
 import asyncio
@@ -24,18 +27,24 @@ from pathlib import Path
 
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
-from geometry_msgs.msg import Twist, Vector3
+from geometry_msgs.msg import PoseStamped, Twist, Vector3
+from rammp_arm_interfaces.action import GoToEEPose, GoToJointConfig, GoToPreset
 from rammp_arm_interfaces.msg import (
     EeState,
+    GripperSetpoint,
     GripperState,
     JointSetpoint,
     StreamStatus,
     TwistSetpoint,
 )
-from rammp_arm_interfaces.srv import CloseStream, OpenStream
+from rammp_arm_interfaces.srv import CloseStream, OpenStream, SetContactThresholds
+from rcl_interfaces.msg import Parameter as ParameterMsg
+from rcl_interfaces.msg import ParameterType, ParameterValue
+from rcl_interfaces.srv import GetParameters, SetParameters
 from rammp_common_interfaces.msg import ControlStatus
 from rammp_common_interfaces.msg import EStop as EStopMsg
 from rammp_common_interfaces.srv import AcquireControl, ReleaseControl
+from rclpy.action import ActionClient
 from rclpy.callback_groups import (
     MutuallyExclusiveCallbackGroup,
     ReentrantCallbackGroup,
@@ -49,6 +58,8 @@ from rclpy.qos import (
     qos_profile_sensor_data,
 )
 from sensor_msgs.msg import JointState
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 from . import features, meshes, modes, protocol
 from .control import Control, Decision, Status
@@ -67,6 +78,18 @@ LATCHED = QoSProfile(
 )
 SETPOINT = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
 ESTOP = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
+# action_msgs/GoalStatus
+GOAL_SUCCEEDED, GOAL_CANCELED = 4, 5
+CONTACT = {
+    "default": SetContactThresholds.Request.PROFILE_DEFAULT,
+    "sensitive": SetContactThresholds.Request.PROFILE_SENSITIVE,
+    "loose": SetContactThresholds.Request.PROFILE_LOOSE,
+}
+HOLD = {
+    "none": GoToEEPose.Goal.HOLD_NONE,
+    "level": GoToEEPose.Goal.HOLD_LEVEL,
+    "fixed": GoToEEPose.Goal.HOLD_FIXED,
+}
 STREAM_STATUS = QoSProfile(
     depth=10,
     reliability=ReliabilityPolicy.RELIABLE,
@@ -99,8 +122,9 @@ def _loss_text(who):
 
 
 class ArmPanel(Node):
-    def __init__(self, static_root=None, **kwargs):
+    def __init__(self, static_root=None, share_of=None, **kwargs):
         super().__init__("arm_panel", **kwargs)
+        self._share_of = share_of or meshes.share_of_ament
         self.p = {k: self.declare_parameter(k, v).value for k, v in PARAMS.items()}
         if static_root is None:
             from ament_index_python.packages import get_package_share_directory
@@ -132,7 +156,20 @@ class ArmPanel(Node):
         self._gripper = None
         self._diag = {}  # status name -> (level, message, {key: value})
         self._features = {}
-        self._shares = {}  # package -> share dir, for /pkg/ mesh URLs (6b fills it)
+        self._shares = {}  # package -> share dir, for the URDF's /pkg/ mesh URLs
+        self._urdf = ""  # /arm/robot_description, mesh URLs rewritten
+        self._collision = None  # cuRobo's collision model, checked
+        self._presets = list(PRESETS)
+        self._presets_fetch = ""  # "" / "fetching" / "done"
+        self._then = None  # (client id, fn): a one-shot command waiting on an acquire
+        # One planned move at a time. _goal is what the page shows (kept after it
+        # ends, until the next one); callbacks of an older goal check _goal_seq.
+        self._goal = None
+        self._goal_seq = 0
+        self._goal_active = False
+        self._goal_handle = None
+        self._goal_cancel = None  # why, once a cancel is asked
+        self._goal_cancel_sent = False
 
         self._loop = None
         self._server = None
@@ -159,9 +196,14 @@ class ArmPanel(Node):
             "take_control": self._on_take,
             "takeover": self._on_take,
             "release": self._on_release,
+            "speed_scale": self._on_speed_scale,
+            "contact_profile": self._on_contact_profile,
+            "gripper": self._on_gripper,
+            "clear_faults": self._on_clear_faults,
+            "recover_joint_limits": self._on_recover,
+            "goal": self._on_goal,
+            "cancel_goal": self._on_cancel_goal,
         }
-        for t in protocol.TYPES:  # 6b: goals, gripper, speed, contact, faults
-            self._handlers.setdefault(t, self._not_yet)
 
         cb = ReentrantCallbackGroup()
         self._pub_joint = self.create_publisher(
@@ -169,6 +211,9 @@ class ArmPanel(Node):
         )
         self._pub_twist = self.create_publisher(
             TwistSetpoint, "/setpoint/twist", SETPOINT
+        )
+        self._pub_gripper = self.create_publisher(
+            GripperSetpoint, "/setpoint/gripper", SETPOINT
         )
         self._pub_estop = self.create_publisher(EStopMsg, "/estop", ESTOP)
         self._acquire_cli = self.create_client(
@@ -183,6 +228,30 @@ class ArmPanel(Node):
         self._close_cli = self.create_client(
             CloseStream, "/close_stream", callback_group=cb
         )
+        arm = self.p["arm_node"]
+        self._set_params_cli = self.create_client(
+            SetParameters, f"{arm}/set_parameters", callback_group=cb
+        )
+        self._get_params_cli = self.create_client(
+            GetParameters, f"{arm}/get_parameters", callback_group=cb
+        )
+        self._contact_cli = self.create_client(
+            SetContactThresholds, "/set_contact_thresholds", callback_group=cb
+        )
+        self._clear_cli = self.create_client(
+            Trigger, "/clear_faults", callback_group=cb
+        )
+        self._recover_cli = self.create_client(
+            Trigger, "/recover_joint_limits", callback_group=cb
+        )
+        self._goal_clis = {  # kind -> (action name, client)
+            kind: (name, ActionClient(self, t, name, callback_group=cb))
+            for kind, t, name in (
+                ("preset", GoToPreset, "/go_to_preset"),
+                ("joints", GoToJointConfig, "/go_to_joint_config"),
+                ("pose", GoToEEPose, "/go_to_ee_pose"),
+            )
+        }
         sub = self.create_subscription
         sub(
             ControlStatus,
@@ -220,6 +289,14 @@ class ArmPanel(Node):
             "/diagnostics",
             self._on_diagnostics,
             sensor,
+            callback_group=cb,
+        )
+        sub(String, "/arm/robot_description", self._on_urdf, LATCHED, callback_group=cb)
+        sub(
+            String,
+            "/rammp_curobo/collision_model",
+            self._on_collision_model,
+            LATCHED,
             callback_group=cb,
         )
         self.create_timer(0.02, self._jog_tick, MutuallyExclusiveCallbackGroup())
@@ -316,21 +393,35 @@ class ArmPanel(Node):
     def _role(self, cid) -> str:
         return "controller" if self._control.controller_client == cid else "viewer"
 
+    def _hello(self, cid) -> dict:
+        return {
+            "t": "hello",
+            "client": cid,
+            "role": self._role(cid),
+            "features": self._features,
+            "caps": CAPS,
+            "modes": list(modes.MODES),
+            "presets": list(self._presets),
+            "urdf": self._urdf,
+            "collision_model": self._collision,
+        }
+
     async def _on_connect(self, c) -> None:
         self._pages[c.id] = c
         self._discover()
         with self._lock:
-            hello = {
-                "t": "hello",
-                "client": c.id,
-                "role": self._role(c.id),
-                "features": self._features,
-                "caps": CAPS,
-                "modes": list(modes.MODES),
-                "presets": list(PRESETS),
-                "urdf": "",
-            }
+            hello = self._hello(c.id)
+            model = self._collision
         await c.send_text(json.dumps(hello))
+        if model is not None:
+            await c.send_text(json.dumps({"t": "collision_model", "model": model}))
+
+    def _send_hellos(self) -> None:
+        """A fresh hello to every page (the URDF or the presets changed). Loop thread."""
+        with self._lock:
+            out = [(c, self._hello(cid)) for cid, c in self._pages.items()]
+        for c, h in out:
+            asyncio.ensure_future(c.send_text(json.dumps(h)))
 
     def _on_message(self, c, text) -> None:
         m, why = protocol.check(text)
@@ -348,15 +439,23 @@ class ArmPanel(Node):
                 self._begin_release("disconnect")
 
     async def _broadcast(self) -> None:
+        last_diag = time.monotonic()
         while True:
             await asyncio.sleep(0.05)
+            now = time.monotonic()
             with self._lock:
                 state = self._state()
                 controller = self._control.controller_client
+                diag = None
+                if now - last_diag >= 1.0:
+                    last_diag = now
+                    diag = json.dumps({"t": "diag", "items": self._diag_items()})
             for cid, c in list(self._pages.items()):
                 state["role"] = "controller" if cid == controller else "viewer"
                 try:
                     await c.send_text(json.dumps(state))
+                    if diag is not None:
+                        await c.send_text(diag)
                 except Exception:
                     self.get_logger().error(
                         "state send failed", throttle_duration_sec=5.0
@@ -394,13 +493,10 @@ class ArmPanel(Node):
             "speed_scale": self._speed_scale(),
             "contact": self._contact(),
             "link": self._link(),
-            "goal": None,
+            "goal": dict(self._goal) if self._goal else None,
         }
 
     # ------------------------------------------------------------ page messages
-
-    def _not_yet(self, c, m) -> None:
-        self._say(c.id, "info", "not implemented yet")
 
     def _view_only(self, c) -> bool:
         if self._control.controller_client not in (None, c.id):
@@ -416,6 +512,11 @@ class ArmPanel(Node):
                 # A key pressed during a stop must come up before it counts.
                 self._need_key_up.add(c.id)
                 self._say(c.id, "warn", "The e-stop is engaged")
+                return
+            if self._goal_active:
+                # A key held through the goal must come up before it jogs.
+                self._need_key_up.add(c.id)
+                self._say(c.id, "warn", "A planned move is running; cancel it to jog")
                 return
             if c.id in self._need_key_up:
                 self._say(c.id, "warn", "Release the key to jog again")
@@ -466,6 +567,7 @@ class ArmPanel(Node):
             self._publish_estop(self._estop.press(now))
             self._hold_keys_up()
             self._stop_jog(now)
+            self._cancel_goal("e-stop pressed")
 
     def _on_estop_release(self, c, m) -> None:
         with self._lock:
@@ -487,23 +589,27 @@ class ArmPanel(Node):
 
     # ------------------------------------------------------------ control
 
-    def _gate(self, c, m, now) -> bool:
+    def _gate(self, c, m, now, then=None) -> bool:
         """For a message that commands the arm: True when it may act right now.
 
-        Otherwise this asks the page to confirm, or starts the acquire (the page's
-        next held message then proceeds). Lock held.
+        Otherwise this asks the page to confirm, or starts the acquire: the page's
+        next held message then proceeds, or then() runs once the grant lands.
+        Lock held.
         """
         if self._releasing is not None:
             self._say(c.id, "warn", "Releasing control; try again")
             return False
         if self._acquiring:
+            if then is not None:
+                self._say(c.id, "warn", "Taking control; try again in a moment")
             return False  # the pending acquire answers this one
         d, text, previous = self._control.request(c.id, m["force"], now)
         if d in (Decision.CONFIRM, Decision.VIEW_ONLY):
             self._confirm(c, m, text)
             return False
         if previous is not None:
-            self._stop_jog(now)  # 6b: and cancel its goal
+            self._stop_jog(now)
+            self._cancel_goal("another browser took control")
             self._say(previous, "warn", "Another browser took control", throttle=False)
         if d is Decision.ACQUIRE:
             if now < self._acquire_retry:  # back-off after a failed acquire
@@ -511,6 +617,7 @@ class ArmPanel(Node):
                 self._say(c.id, "warn", "Taking control failed; try again in a moment")
                 return False
             self._acquiring = True
+            self._then = (c.id, then) if then is not None else None
             self._call(
                 self._acquire_cli,
                 AcquireControl.Request(owner_id=OWNER),
@@ -521,8 +628,14 @@ class ArmPanel(Node):
             return False
         return True
 
+    def _command(self, c, m, do) -> None:
+        """A one-shot command: do() (lock held) now, or once our acquire lands."""
+        if self._gate(c, m, time.monotonic(), then=do):
+            do()
+
     def _on_acquired(self, resp, err) -> None:
         self._acquiring = False
+        then, self._then = self._then, None
         cid = self._control.controller_client
         if resp is None or not resp.accepted:
             self._acquire_retry = time.monotonic() + 1.0
@@ -536,6 +649,8 @@ class ArmPanel(Node):
         self._control.acquired(bytes(int(b) for b in resp.token), int(resp.generation))
         if cid is None:  # the browser left while we were acquiring
             self._begin_release("disconnect")
+        elif then is not None and then[0] == cid:
+            then[1]()
 
     def _on_late_grant(self, resp) -> None:
         """An acquire answered after its timeout: give that grant straight back."""
@@ -548,7 +663,8 @@ class ArmPanel(Node):
     def _lost(self, who) -> None:
         """Another owner (or a restart) took the arm. Stop first, then say so."""
         self._hold_keys_up()
-        self._stop_jog(time.monotonic())  # 6b: and cancel the goal
+        self._stop_jog(time.monotonic())
+        self._cancel_goal(_loss_text(who))
         self._say(None, "warn", _loss_text(who))
 
     def _begin_release(self, why) -> None:
@@ -561,11 +677,20 @@ class ArmPanel(Node):
         # viewer's, must come up before it can take the freed arm and move it.
         self._hold_keys_up()
         self._stop_jog(time.monotonic())
+        self._cancel_goal(
+            {
+                "disconnect": "the controlling browser left",
+                "idle": "idle release",
+                "shutdown": "the panel is shutting down",
+            }.get(why, "control released")
+        )
         self._advance_release()
 
     def _advance_release(self) -> None:
         if self._releasing is None or self._release_sent:
             return
+        if self._goal_active:
+            return  # wait for the cancel to land (bounded: _goal_cancel_timeout)
         if self._stream in ("opening", "closing"):
             return  # wait for the stream to settle
         if self._stream == "open":
@@ -597,6 +722,7 @@ class ArmPanel(Node):
             if m.estopped and not self._arm_estopped():  # any source, e.g. the MIB
                 self._hold_keys_up()
                 self._stop_jog(time.monotonic())
+                self._cancel_goal("the arm is e-stopped")
             self._status = m
             who = self._control.on_status(
                 Status(
@@ -665,6 +791,7 @@ class ArmPanel(Node):
             or self._releasing is not None
             or self._stream != "closed"
             or self._estop.state in ("engaged", "releasing")
+            or self._goal_active
         ):
             self._jog.opened(False)
             return
@@ -754,27 +881,397 @@ class ArmPanel(Node):
     def _housekeeping(self) -> None:
         with self._lock:
             now = time.monotonic()
-            busy = self._jog.active or self._acquiring or self._releasing is not None
+            busy = (
+                self._jog.active
+                or self._acquiring
+                or self._releasing is not None
+                or self._goal_active
+            )
             if self._control.should_idle_release(now, busy):
                 self._begin_release("idle")
 
     def _discover(self) -> None:
+        # The graph-wide list names clients too, and this node is a client of most
+        # of what a feature needs: for those, only a server matched to our own
+        # client counts.
         services = {n for n, _ in self.get_service_names_and_types()}
+        ours = [(c.srv_name, c.service_is_ready()) for c in self.clients]
+        ours += [
+            (f"{name}/_action/send_goal", ac.server_is_ready())
+            for name, ac in self._goal_clis.values()
+        ]
+        for name, ready in ours:
+            services.discard(name)
+            if ready:
+                services.add(name)
         topics = {
             n for n, _ in self.get_topic_names_and_types() if self.count_publishers(n)
         }
         f = features.discover(features.Graph(services, topics))
         with self._lock:
+            planned = f["planned_moves"]["ok"]
+            if planned and self._presets_fetch == "":
+                self._fetch_presets()  # retried each period until it answers
             if f == self._features:
                 return
             was_arm = self._features.get("arm", {}).get("ok", False)
+            was_planned = self._features.get("planned_moves", {}).get("ok", False)
             self._features = f
             if was_arm and not f["arm"]["ok"]:
                 # The arm node's generation counter restarts with it (R11).
                 who = self._control.reset()
                 if who:
                     self._lost(who)
+            if was_planned and not planned:
+                self._presets_fetch = ""
+                if self._goal_active:  # its result can no longer arrive
+                    self._finish_goal("failed", "The planned-move server went away")
         self._emit(None, {"t": "features", "features": f})
+
+    # ------------------------------------------------------------ one-shot commands
+
+    def _stopped(self, c) -> bool:
+        if self._estop.state in ("engaged", "releasing") or self._arm_estopped():
+            self._say(c.id, "warn", "The e-stop is engaged")
+            return True
+        return False
+
+    def _on_speed_scale(self, c, m) -> None:
+        with self._lock:
+            cur = self._speed_scale()
+            if cur is not None and m["value"] <= cur:  # lowering: no control needed
+                self._set_speed_scale(c.id, m["value"])
+            else:
+                self._command(c, m, lambda: self._set_speed_scale(c.id, m["value"]))
+
+    def _set_speed_scale(self, cid, value) -> None:
+        v = ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=value)
+        req = SetParameters.Request(
+            parameters=[ParameterMsg(name="global_speed_scale", value=v)]
+        )
+
+        def done(resp, err):
+            r = resp.results[0] if resp is not None and resp.results else None
+            if r is not None and r.successful:
+                self._say(cid, "info", f"Speed scale set to {value:g}", throttle=False)
+                return
+            why = err if resp is None else (r.reason if r else "") or "refused"
+            self._say(cid, "error", f"Speed scale refused: {why}", throttle=False)
+
+        self._call(self._set_params_cli, req, done, "set_parameters")
+
+    def _on_contact_profile(self, c, m) -> None:
+        with self._lock:
+            self._command(c, m, lambda: self._set_contact(c.id, m["profile"]))
+
+    def _set_contact(self, cid, name) -> None:
+        req = SetContactThresholds.Request(
+            profile=CONTACT[name], token=list(self._control.token)
+        )
+
+        def done(resp, err):
+            if resp is not None and resp.accepted:
+                self._say(cid, "info", f"Contact profile: {name}", throttle=False)
+                return
+            why = err if resp is None else resp.message or "refused"
+            self._say(
+                cid, "error", f"Contact profile {name} refused: {why}", throttle=False
+            )
+
+        self._call(self._contact_cli, req, done, "set_contact_thresholds")
+
+    def _on_gripper(self, c, m) -> None:
+        with self._lock:
+            if not self._stopped(c):
+                self._command(c, m, lambda: self._grip(c, m["position"]))
+
+    def _grip(self, c, position) -> None:
+        if self._stopped(c):
+            return
+        self._pub_gripper.publish(
+            GripperSetpoint(
+                position=float(position),
+                speed=1.0,
+                force=0.5,
+                token=list(self._control.token),
+            )
+        )
+
+    def _on_clear_faults(self, c, m) -> None:
+        with self._lock:
+            if not self._view_only(c):  # no token: the arm takes it from anyone
+                self._trigger(self._clear_cli, "clear_faults", c.id, "Faults cleared")
+
+    def _on_recover(self, c, m) -> None:
+        with self._lock:
+            f = self._features.get("recover_joint_limits", {})
+            if not f.get("ok"):
+                self._say(c.id, "warn", f.get("why") or "Not available")
+                return
+            # It moves the arm, so it takes control first like any motion.
+            self._command(
+                c,
+                m,
+                lambda: self._trigger(
+                    self._recover_cli,
+                    "recover_joint_limits",
+                    c.id,
+                    "Joint limits recovered",
+                ),
+            )
+
+    def _trigger(self, cli, name, cid, ok_text) -> None:
+        def done(resp, err):
+            if resp is not None and resp.success:
+                text = f"{ok_text}: {resp.message}" if resp.message else ok_text
+                self._say(cid, "info", text, throttle=False)
+                return
+            why = err if resp is None else resp.message or "failed"
+            self._say(cid, "error", f"{name}: {why}", throttle=False)
+
+        self._call(cli, Trigger.Request(), done, name)
+
+    def _fetch_presets(self) -> None:
+        self._presets_fetch = "fetching"
+
+        def done(resp, err):
+            if resp is None or not resp.values:
+                self._presets_fetch = ""  # the next discovery asks again
+                return
+            self._presets_fetch = "done"
+            v = resp.values[0]
+            names = (
+                list(v.string_array_value)
+                if v.type == ParameterType.PARAMETER_STRING_ARRAY
+                else []
+            )
+            presets = list(dict.fromkeys(PRESETS + names))  # home, rest always
+            if presets != self._presets:
+                self._presets = presets
+                self._loop.call_soon_threadsafe(self._send_hellos)
+
+        req = GetParameters.Request(names=["preset_names"])
+        self._call(self._get_params_cli, req, done, "get_parameters")
+
+    # ------------------------------------------------------------ planned moves
+
+    def _goal_refusal(self) -> str:
+        f = self._features.get("planned_moves", {})
+        if not f.get("ok"):
+            return f.get("why") or "Planned moves aren't available"
+        if self._goal_active:
+            return "A planned move is already running; cancel it first"
+        if self._jog.active or self._stream != "closed":
+            return (
+                "Stop jogging first: the jog stream closes "
+                f"{self.p['jog_idle_close_s']:g} s after the last key"
+            )
+        return ""
+
+    def _on_goal(self, c, m) -> None:
+        with self._lock:
+            if self._stopped(c):
+                return
+            why = self._goal_refusal()
+            if why:
+                self._say(c.id, "warn", why)
+                return
+            self._command(c, m, lambda: self._start_goal(c, m))
+
+    def _goal_msg(self, m):
+        kind = m["kind"]
+        if kind == "preset":
+            g = GoToPreset.Goal(preset_name=m["name"])
+        elif kind == "joints":
+            g = GoToJointConfig.Goal(target_joints=[float(v) for v in m["joints"]])
+        else:
+            xyz, q = m["pose"]["xyz"], m["pose"]["quat_xyzw"]
+            n = math.sqrt(sum(v * v for v in q))
+            t = PoseStamped()
+            t.header.frame_id = "arm_mount"
+            t.pose.position.x, t.pose.position.y, t.pose.position.z = xyz
+            o = t.pose.orientation
+            o.x, o.y, o.z, o.w = (v / n for v in q)
+            g = GoToEEPose.Goal(target=t, orientation_hold=HOLD[m["hold"]])
+        control_mode, profile = modes.gains_for(self._mode)
+        g.sender_id = OWNER
+        g.token = list(self._control.token)
+        g.speed_scale = float(m["speed"])
+        g.control_mode = control_mode
+        g.gains.profile = profile
+        return g
+
+    def _start_goal(self, c, m) -> None:
+        """Lock held; also runs after an acquire, so the checks are repeated."""
+        if self._stopped(c):
+            return
+        why = self._goal_refusal() or (
+            "" if self._control.holding else "The panel doesn't hold control"
+        )
+        cli = self._goal_clis[m["kind"]][1]
+        if not why and not cli.server_is_ready():
+            why = "The planned-move server isn't ready yet; try again"
+        if why:
+            self._say(c.id, "warn", why)
+            return
+        self._goal_seq += 1
+        seq = self._goal_seq
+        self._goal_active = True
+        self._goal_handle = None
+        self._goal_cancel = None
+        self._goal_cancel_sent = False
+        target = {"preset": m.get("name"), "joints": "joint target"}.get(
+            m["kind"], "pose target"
+        )
+        self._goal = {
+            "kind": m["kind"],
+            "phase": "sending",
+            "fraction": 0.0,
+            "status": "active",
+            "text": f"Going to {target}",
+        }
+        fut = cli.send_goal_async(
+            self._goal_msg(m),
+            feedback_callback=lambda f: self._on_goal_feedback(seq, f),
+        )
+        fut.add_done_callback(lambda f: self._on_goal_sent(seq, f))
+        self._later(CALL_TIMEOUT_S, self._goal_send_timeout, seq)
+
+    def _live(self, seq) -> bool:
+        return seq == self._goal_seq and self._goal_active
+
+    def _on_goal_sent(self, seq, fut) -> None:
+        with self._lock:
+            exc = fut.exception()
+            h = None if exc else fut.result()
+            if not self._live(seq):
+                if h is not None and h.accepted:
+                    h.cancel_goal_async()  # accepted after we gave up on it
+                return
+            if h is None or not h.accepted:
+                self._finish_goal("rejected", f"send_goal failed: {exc}" if exc else "")
+                return
+            self._goal_handle = h
+            if self._goal["phase"] == "sending":
+                self._goal["phase"] = "planning"
+            h.get_result_async().add_done_callback(
+                lambda f: self._on_goal_result(seq, f)
+            )
+            if self._goal_cancel is not None:
+                self._send_cancel()
+
+    def _goal_send_timeout(self, seq) -> None:
+        if self._live(seq) and self._goal_handle is None:
+            self._finish_goal("failed", "send_goal timed out")
+
+    def _on_goal_feedback(self, seq, msg) -> None:
+        fb = msg.feedback
+        with self._lock:
+            if not self._live(seq):
+                return
+            g = self._goal
+            if fb.phase in ("planning", "executing"):
+                g["phase"] = fb.phase
+            g["fraction"] = min(max(_f(fb.fraction_complete) or 0.0, 0.0), 1.0)
+            if fb.planner_state and self._goal_cancel is None:
+                g["text"] = fb.planner_state
+
+    def _on_goal_result(self, seq, fut) -> None:
+        with self._lock:
+            if not self._live(seq):
+                return
+            exc = fut.exception()
+            if exc:
+                self._finish_goal("failed", f"get_result failed: {exc}")
+                return
+            r = fut.result()
+            code, text = r.result.error_code, r.result.error_string
+            if r.status == GOAL_SUCCEEDED and code == 0:
+                self._goal["fraction"] = 1.0
+                self._finish_goal("succeeded", text)
+            elif r.status == GOAL_CANCELED:
+                self._finish_goal("canceled", self._goal_cancel or text)
+            else:
+                self._finish_goal("failed", f"{text or 'aborted'} (error {code})")
+
+    def _finish_goal(self, status, text) -> None:
+        """The goal ended: the page sees phase "done" and the status. Lock held."""
+        self._goal_active = False
+        self._goal_handle = None
+        self._goal.update(phase="done", status=status, text=text)
+        level = {"succeeded": "info", "canceled": "warn"}.get(status, "error")
+        self._say(None, level, f"Planned move {status}" + (f": {text}" if text else ""))
+        self._advance_release()
+
+    def _on_cancel_goal(self, c, m) -> None:
+        with self._lock:  # a stop: any browser, no control needed
+            if not self._goal_active:
+                self._say(c.id, "info", "No planned move is running")
+                return
+            self._cancel_goal("Cancel pressed")
+
+    def _cancel_goal(self, why) -> None:
+        """Ask the arm to cancel the running goal, if any. Lock held."""
+        if not self._goal_active or self._goal_cancel is not None:
+            return
+        self._goal_cancel = why
+        self._goal["text"] = f"Canceling: {why}"
+        if self._goal_handle is not None:
+            self._send_cancel()  # else _on_goal_sent sends it on acceptance
+
+    def _send_cancel(self) -> None:
+        if self._goal_cancel_sent:
+            return
+        self._goal_cancel_sent = True
+        seq = self._goal_seq
+        fut = self._goal_handle.cancel_goal_async()
+        fut.add_done_callback(lambda f: self._on_cancel_reply(seq, f))
+        self._later(2 * CALL_TIMEOUT_S, self._goal_cancel_timeout, seq)
+
+    def _on_cancel_reply(self, seq, fut) -> None:
+        with self._lock:
+            exc = fut.exception()
+            if self._live(seq) and (exc or not fut.result().goals_canceling):
+                self._say(
+                    None,
+                    "warn",
+                    f"The arm refused the cancel{f': {exc}' if exc else ''}",
+                )
+
+    def _goal_cancel_timeout(self, seq) -> None:
+        if self._live(seq):
+            self._finish_goal("failed", "no result after the cancel")
+
+    def _later(self, delay, fn, *args) -> None:
+        """fn(*args) under the lock after delay, on the asyncio loop. Any thread."""
+
+        def run():
+            with self._lock:
+                fn(*args)
+
+        self._loop.call_soon_threadsafe(self._loop.call_later, delay, run)
+
+    # ------------------------------------------------------------ URDF, collision model
+
+    def _on_urdf(self, m) -> None:
+        shares = meshes.known_shares(m.data, self._share_of)
+        urdf = meshes.rewrite_urls(m.data, self._share_of)
+        with self._lock:
+            if urdf == self._urdf:
+                return
+            self._urdf, self._shares = urdf, shares
+        self._loop.call_soon_threadsafe(self._send_hellos)
+
+    def _on_collision_model(self, m) -> None:
+        model, why = protocol.collision_model(m.data)
+        if model is None:
+            self._say(None, "warn", f"cuRobo's collision model ignored: {why}")
+            return
+        with self._lock:
+            if model == self._collision:
+                return
+            self._collision = model
+        self._emit(None, {"t": "collision_model", "model": model})
 
     # ------------------------------------------------------------ arm data
 
@@ -841,6 +1338,12 @@ class ArmPanel(Node):
                     s.message,
                     {kv.key: kv.value for kv in s.values},
                 )
+
+    def _diag_items(self):
+        return [
+            {"name": n, "level": d[0], "message": d[1]}
+            for n, d in sorted(self._diag.items())
+        ]
 
     def _diag_named(self, suffix):
         for name, d in self._diag.items():

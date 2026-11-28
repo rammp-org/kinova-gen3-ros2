@@ -13,12 +13,9 @@
 #include "rammp_common_interfaces/srv/acquire_control.hpp"
 #include "rammp_common_interfaces/srv/release_control.hpp"
 #include "rammp_common_interfaces/srv/revoke_control.hpp"
+#include "kinova_gen3_ros2/control_ended.h"
 #include "kinova_lowlevel/interface/ports.h"
 namespace kinova_gen3_ros2 {
-
-// How an owner's control ended, as the in-process stabilizer needs to know it:
-// only a normal /release_control arms it (see Stabilizer).
-enum class ControlEnded { kReleased, kRevoked, kEstopped };
 
 // The ROS face of core's ArbitrationSink: ownership services, the broadcast
 // e-stop, /control_status and the REP 107 /diagnostics contribution.

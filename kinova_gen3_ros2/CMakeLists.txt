@@ -116,7 +116,7 @@ target_link_libraries(speed_scale_param kinova_lowlevel::kinova_lowlevel)
 # Held-object stabilization, ROS-free: the law (pure) and the state machine that
 # takes and gives up the arm (core ports only). The ROS face is
 # stabilization_server.
-add_library(stabilizer src/stabilizer_law.cpp)
+add_library(stabilizer src/stabilizer_law.cpp src/stabilizer.cpp)
 target_include_directories(stabilizer PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_link_libraries(stabilizer kinova_lowlevel::kinova_lowlevel)
@@ -231,6 +231,8 @@ if(BUILD_TESTING)
     rclcpp rclcpp_action rammp_arm_interfaces rammp_curobo_interfaces geometry_msgs)
   ament_add_gtest(stabilizer_law_test test/stabilizer_law_test.cpp)
   target_link_libraries(stabilizer_law_test stabilizer)
+  ament_add_gtest(stabilizer_test test/stabilizer_test.cpp)
+  target_link_libraries(stabilizer_test stabilizer)
 
   ament_add_gtest(robot_description_test test/robot_description_test.cpp)
   target_link_libraries(robot_description_test robot_description)

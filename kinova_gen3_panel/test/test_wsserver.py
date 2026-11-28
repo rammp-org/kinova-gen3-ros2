@@ -1,0 +1,167 @@
+import asyncio
+import json
+import struct
+from contextlib import asynccontextmanager
+
+from kinova_gen3_panel.wsserver import PanelServer, accept_key
+from ws_client import connect
+
+
+@asynccontextmanager
+async def running(static_root, **kw):
+    events = []
+
+    async def on_message(c, text):
+        events.append(("msg", text))
+        await c.send_text(text)
+
+    srv = PanelServer(
+        static_root,
+        lambda p: None,
+        on_connect=lambda c: events.append(("connect", None)),
+        on_message=on_message,
+        on_disconnect=lambda c, reason: events.append(("disc", reason)),
+        **kw,
+    )
+    port = await srv.start("127.0.0.1", 0)
+    try:
+        yield port, events
+    finally:
+        await srv.stop()
+
+
+async def wait_for_event(events, kind, timeout=0.5):
+    async def poll():
+        while True:
+            for e in events:
+                if e[0] == kind:
+                    return e[1]
+            await asyncio.sleep(0.01)
+
+    return await asyncio.wait_for(poll(), timeout)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_handshake_accept_key():
+    assert accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+
+
+def test_text_roundtrip_and_disconnect_reasons(tmp_path):
+    async def main():
+        async with running(tmp_path) as (port, events):
+            c = await connect(port)
+            await c.send_json({"a": 1})
+            assert await c.recv_json() == {"a": 1}
+            await c.close()
+            assert await wait_for_event(events, "disc") == "closed"
+        async with running(tmp_path) as (port, events):
+            c = await connect(port)
+            await wait_for_event(events, "connect")
+            c.drop()
+            assert await wait_for_event(events, "disc") in ("closed", "error")
+
+    run(main())
+
+
+def test_silent_client_times_out(tmp_path):
+    async def main():
+        async with running(tmp_path, ping_s=0.1, dead_s=0.3) as (port, events):
+            c = await connect(port)
+            await wait_for_event(events, "connect")
+            c.go_silent()
+            assert await wait_for_event(events, "disc") == "timeout"
+
+    run(main())
+
+
+def test_fragmented_text_reassembled(tmp_path):
+    async def main():
+        async with running(tmp_path) as (port, events):
+            c = await connect(port)
+            await c.send_raw(b'{"a":', 0x1, fin=False)
+            await c.send_raw(b"1", 0x0, fin=False)
+            await c.send_raw(b"}", 0x0, fin=True)
+            assert await c.recv_json() == {"a": 1}
+
+    run(main())
+
+
+def test_binary_frame_ignored(tmp_path):
+    async def main():
+        async with running(tmp_path) as (port, events):
+            c = await connect(port)
+            await c.send_raw(b"\x00\x01", 0x2)
+            await c.send_json({"still": "up"})
+            assert await c.recv_json() == {"still": "up"}
+            assert [e for e in events if e[0] == "msg"] == [
+                ("msg", json.dumps({"still": "up"}))
+            ]
+
+    run(main())
+
+
+def test_oversized_frame_closes(tmp_path):
+    async def main():
+        async with running(tmp_path, max_frame=100) as (port, events):
+            c = await connect(port)
+            await c.send_raw(b"x" * 101)
+            assert await c.recv_close_code() == 1009
+            assert await wait_for_event(events, "disc") == "error"
+
+    run(main())
+
+
+def test_unmasked_client_frame_closes(tmp_path):
+    async def main():
+        async with running(tmp_path) as (port, events):
+            c = await connect(port)
+            await c.send_raw(b"hi", mask=False)
+            assert await c.recv_close_code() == 1002
+
+    run(main())
+
+
+async def http_get(port, target, method="GET"):
+    r, w = await asyncio.open_connection("127.0.0.1", port)
+    w.write(f"{method} {target} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+    data = await r.read()
+    w.close()
+    head, _, body = data.partition(b"\r\n\r\n")
+    return int(head.split()[1]), head.decode().lower(), body
+
+
+def test_static_and_traversal(tmp_path):
+    root = tmp_path / "web"
+    root.mkdir()
+    (root / "index.html").write_text("<h1>hi</h1>")
+    (root / "app.js").write_text("1")
+    (tmp_path / "setup.py").write_text("secret")
+
+    async def main():
+        async with running(root) as (port, _):
+            status, _, body = await http_get(port, "/")
+            assert (status, body) == (200, b"<h1>hi</h1>")
+            status, head, _ = await http_get(port, "/app.js")
+            assert status == 200 and "content-type: text/javascript" in head
+            status, head, body = await http_get(port, "/", "HEAD")
+            assert status == 200 and body == b""
+            for bad in (
+                "/../setup.py",
+                "/%2e%2e/setup.py",
+                "/pkg/x/../../etc/passwd",
+                "/nope",
+            ):
+                assert (await http_get(port, bad))[0] == 404, bad
+
+    run(main())
+
+
+def test_frame_header_sizes():
+    from kinova_gen3_panel.wsserver import encode_frame
+
+    assert encode_frame(b"x" * 126, 1, False)[1] == 126
+    assert encode_frame(b"x" * 70000, 1, False)[1] == 127
+    assert struct.unpack(">Q", encode_frame(b"x" * 70000, 1, False)[2:10])[0] == 70000

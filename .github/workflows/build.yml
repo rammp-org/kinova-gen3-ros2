@@ -105,7 +105,7 @@ jobs:
         run: |
           docker run --rm --network none kinova-gen3-ros2:ci bash -c \
             "cd /module_ws && source install/setup.bash && \
-             colcon test --packages-select kinova_gen3_description kinova_gen3_ros2 \
+             colcon test --packages-select kinova_gen3_description kinova_gen3_ros2 kinova_gen3_panel \
                --return-code-on-test-failure --event-handlers console_cohesion+ && \
              colcon test-result --verbose"
 

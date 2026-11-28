@@ -106,10 +106,24 @@ def test_resolve_rejects(shares, url):
     assert resolve(url, share_fn(d)) is None
 
 
-def test_resolve_symlink_out(shares):
-    d, tmp = shares
-    os.symlink(tmp / "secret.txt", tmp / "share" / "kortex_description" / "link.txt")
-    assert resolve("/pkg/kortex_description/link.txt", share_fn(d)) is None
+def test_resolve_symlinked_share(tmp_path):
+    # colcon build --symlink-install installs every mesh as a symlink into the
+    # source tree. The URL path is inside the share, so it is served; only the
+    # path (no "..", no empty or absolute parts) decides containment.
+    src = tmp_path / "src" / "meshes"
+    src.mkdir(parents=True)
+    (src / "a.STL").write_bytes(b"stl")
+    share = tmp_path / "install" / "share" / "kortex_description"
+    (share / "meshes").mkdir(parents=True)
+    (share / "meshes" / "a.STL").symlink_to(src / "a.STL")
+    (share / "meshes" / "gone.STL").symlink_to(src / "missing.STL")
+    (tmp_path / "secret.txt").write_text("x")
+    fn = share_fn({"kortex_description": str(share)})
+    p = resolve("/pkg/kortex_description/meshes/a.STL", fn)
+    assert p is not None and p.read_bytes() == b"stl"
+    assert resolve("/pkg/kortex_description/meshes/gone.STL", fn) is None
+    assert resolve("/pkg/kortex_description/../../../secret.txt", fn) is None
+    assert resolve("/pkg/kortex_description/meshes/../../../../secret.txt", fn) is None
 
 
 def test_resolve_symlink_within(shares):

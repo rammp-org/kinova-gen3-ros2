@@ -224,8 +224,12 @@ class PanelServer:
             f = self.resolve_mesh(path)
             return f if f is not None and f.is_file() else None
         rel = "index.html" if path == "/" else path.lstrip("/")
+        # Containment is decided on the path, not on where it resolves to:
+        # colcon --symlink-install installs each web file as a symlink into the
+        # source tree. With no ".." segments and no absolute part the path stays
+        # inside the root; a symlink in the installed tree is ours to follow.
         try:
-            f = (self.static_root / rel).resolve()
+            f = self.static_root.joinpath(*[p for p in rel.split("/") if p])
             if f.is_relative_to(self.static_root) and f.is_file():
                 return f
         except (ValueError, OSError):

@@ -91,8 +91,12 @@ def resolve(url_path: str, share_of: Callable[[str], Optional[str]]) -> Optional
         share = share_of(name)
         if not share:
             return None
-        root = Path(share).resolve()
-        f = (root / rel).resolve()
+        # Containment is decided on the path: with no "..", empty or absolute
+        # parts it stays inside the share. colcon --symlink-install installs each
+        # mesh as a symlink into the source tree, so the share's own symlinks are
+        # followed (resolving and comparing would refuse every one of them).
+        root = Path(share)
+        f = root.joinpath(*parts)
         return f if f.is_relative_to(root) and f.is_file() else None
     except Exception:
         return None

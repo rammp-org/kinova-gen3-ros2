@@ -113,7 +113,7 @@ async def wait_until(pred, timeout=3.0, what="condition"):
 
 
 @asynccontextmanager
-async def rig(share_of=None, **params):
+async def rig(share_of=None, static_root=WEB, **params):
     params = {
         "host": "127.0.0.1",
         "port": 0,
@@ -127,7 +127,7 @@ async def rig(share_of=None, **params):
     th = threading.Thread(target=fexec.spin, daemon=True)
     th.start()
     panel = ArmPanel(
-        static_root=WEB,
+        static_root=static_root,
         share_of=share_of,
         parameter_overrides=[Parameter(k, value=v) for k, v in params.items()],
     )
@@ -1054,6 +1054,21 @@ async def http_get(port, target):
     w.close()
     head, _, body = data.partition(b"\r\n\r\n")
     return int(head.split()[1]), body
+
+
+def test_installed_page_served():
+    """The page from the installed share dir (the default static_root), as the
+    image runs it: built with colcon --symlink-install, every file a symlink."""
+
+    async def main():
+        async with rig(static_root=None) as (fake, panel, page):
+            p = await page()
+            port = p.c.writer.get_extra_info("peername")[1]
+            for path in ("/", "/app.js", "/vendor/three/build/three.module.js"):
+                status, body = await http_get(port, path)
+                assert status == 200 and body, path
+
+    run(main())
 
 
 def test_mesh_route_serves_file_and_404s_traversal(tmp_path):

@@ -259,3 +259,41 @@ def test_disconnect_once_when_callbacks_raise(tmp_path):
         assert events == ["error"]
 
     run(main())
+
+
+def test_symlinked_static_files_served(tmp_path):
+    # colcon build --symlink-install installs each web file as a symlink into the
+    # source tree: the served path is inside the root even though the target isn't.
+    src = tmp_path / "src"
+    (src / "vendor/three/build").mkdir(parents=True)
+    (src / "index.html").write_text("<h1>hi</h1>")
+    (src / "vendor/three/build/three.module.js").write_text("export {}")
+    root = tmp_path / "share" / "web"
+    (root / "vendor/three/build").mkdir(parents=True)
+    (root / "index.html").symlink_to(src / "index.html")
+    (root / "vendor/three/build/three.module.js").symlink_to(
+        src / "vendor/three/build/three.module.js"
+    )
+    (root / "dangling.js").symlink_to(src / "missing.js")
+    (tmp_path / "setup.py").write_text("secret")
+
+    async def main():
+        async with running(root) as (port, _):
+            status, _, body = await http_get(port, "/")
+            assert (status, body) == (200, b"<h1>hi</h1>")
+            status, head, body = await http_get(
+                port, "/vendor/three/build/three.module.js"
+            )
+            assert status == 200 and body == b"export {}"
+            assert "content-type: text/javascript" in head
+            for bad in (
+                "/dangling.js",
+                "/../setup.py",
+                "/%2e%2e/setup.py",
+                "/vendor/../../setup.py",
+                "//etc/passwd",
+                "/%00",
+            ):
+                assert (await http_get(port, bad))[0] == 404, bad
+
+    run(main())

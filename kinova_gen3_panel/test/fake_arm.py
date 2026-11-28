@@ -195,6 +195,11 @@ class FakeArm(Node):
             self.token = bytes(16)
         self._publish_status()
 
+    def close_stream(self):
+        """The arm closes the stream on its own, owner unchanged (e.g. a contact stop)."""
+        with self._lock:
+            self._halt()
+
     def add_trigger(self, name):
         self._extra.append(self.create_service(Trigger, name, self._trigger(name)))
 

@@ -558,6 +558,12 @@ class ArmPanel(Node):
         """Every key down now must come up before it moves the arm again."""
         self._need_key_up |= self._key_down
 
+    def _unlatch_if_no_key(self) -> None:
+        """A stream that ended on us latches JogStream until a key-up. With no key
+        down, the next press is already a fresh one: unlatch, or it is ignored."""
+        if not self._key_down:
+            self._jog.stop(time.monotonic())
+
     def _on_jog_speed(self, c, m) -> None:
         with self._lock:
             if not self._view_only(c):
@@ -820,6 +826,7 @@ class ArmPanel(Node):
         self._jog.opened(ok)
         self._stream = "open" if ok else "closed"
         if not ok:
+            self._unlatch_if_no_key()
             if resp is not None and resp.error_code == -11:
                 why = "contact stop latched; clear faults first"
             else:
@@ -853,6 +860,7 @@ class ArmPanel(Node):
                 self._hold_keys_up()
                 self._publish_zero()
                 self._jog.closed()
+                self._unlatch_if_no_key()
                 self._stream = "closed"
                 self._say(
                     self._control.controller_client,

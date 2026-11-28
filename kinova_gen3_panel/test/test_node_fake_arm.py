@@ -606,6 +606,48 @@ def test_disconnect_release_needs_viewer_key_up():
     run(main())
 
 
+def test_arm_close_after_key_up_next_press_moves():
+    """The arm closes the stream (a contact stop) after the key came up: the next
+    press is a fresh one and moves. The page sends no jog_stop before a press."""
+
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await p.jog(0.3)
+            await p.send({"t": "jog_stop"})
+            await asyncio.sleep(0.1)  # the stream is still open, sending zeros
+            t0 = time.monotonic()
+            fake.close_stream()
+            await p.wait(event_with("The arm closed the jog stream"), since=t0)
+            await asyncio.sleep(0.1)
+            t1 = time.monotonic()
+            await p.jog(0.5)
+            assert moves_after(fake, t1)
+            assert fake.count("open") == 2
+
+    run(main())
+
+
+def test_arm_close_with_key_held_needs_key_up():
+    async def main():
+        async with rig() as (fake, panel, page):
+            p = await page()
+            await p.jog(0.3)
+            holding = asyncio.ensure_future(p.jog(1.0))
+            await asyncio.sleep(0.2)
+            t0 = time.monotonic()
+            fake.close_stream()
+            await holding  # the key stays down through the close
+            stop_latency(fake, t0, "arm_close_key_held")
+            assert fake.count("open") == 1
+            await p.send({"t": "jog_stop"})
+            t1 = time.monotonic()
+            await p.jog(0.5)
+            assert moves_after(fake, t1)
+
+    run(main())
+
+
 # ---------------------------------------------------------------- 6b features
 
 

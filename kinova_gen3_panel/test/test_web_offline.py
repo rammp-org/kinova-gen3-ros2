@@ -180,7 +180,7 @@ def test_js_imports_resolve(path):
 @pytest.mark.parametrize(
     "path",
     [p for p in js_files() if not is_vendor(p)],
-    ids=lambda p: str(p.relative_to(WEB)),
+    ids=lambda p: str(p.relative_to(WEB)) if isinstance(p, Path) else str(p),
 )
 def test_no_non_literal_dynamic_import(path):
     # Vendor libraries are exempt: their dynamic imports are not page entry points.

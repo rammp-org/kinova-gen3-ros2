@@ -1,5 +1,6 @@
 // kinova_gen3_ros2/include/kinova_gen3_ros2/arbitration_server.h
 #pragma once
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -14,6 +15,10 @@
 #include "rammp_common_interfaces/srv/revoke_control.hpp"
 #include "kinova_lowlevel/interface/ports.h"
 namespace kinova_gen3_ros2 {
+
+// How an owner's control ended, as the in-process stabilizer needs to know it:
+// only a normal /release_control arms it (see Stabilizer).
+enum class ControlEnded { kReleased, kRevoked, kEstopped };
 
 // The ROS face of core's ArbitrationSink: ownership services, the broadcast
 // e-stop, /control_status and the REP 107 /diagnostics contribution.
@@ -40,7 +45,32 @@ public:
   // not missed).
   void publish_status_if_changed();
 
+  // In-process ownership for the node's own held-object stabilizer. Both run
+  // under the same lock as the /acquire_control, /release_control and
+  // /revoke_control handlers, so neither can interleave with them: the
+  // stabilizer never takes an arm someone was just granted, and never releases
+  // one someone just seized.
+  //
+  // Grant to `owner_id` only if nobody owns the arm and it is not e-stopped.
+  // The token is retained exactly as on_acquire retains one. nullopt: refused.
+  std::optional<kinova::interface::GrantResult>
+  acquire_if_free(const std::string &owner_id);
+  // Revoke only if `token` is still the retained one (nobody seized since).
+  // Fires no ControlEnded: this is the stabilizer letting go, which must not
+  // re-arm it.
+  bool release_if_owner(const kinova::interface::Token &token);
+  // Called (outside every lock here) after a successful /release_control, any
+  // /revoke_control, and an e-stop engage. Set once, before spinning.
+  void set_control_ended_listener(std::function<void(ControlEnded)> f) {
+    control_ended_ = std::move(f);
+  }
+
 private:
+  void notify(ControlEnded e) {
+    if (control_ended_)
+      control_ended_(e);
+  }
+
   void on_acquire(const std::shared_ptr<AcquireControl::Request>,
                   std::shared_ptr<AcquireControl::Response>);
   void on_release(const std::shared_ptr<ReleaseControl::Request>,
@@ -50,6 +80,8 @@ private:
   void on_estop(const EStop::SharedPtr msg);
   void diagnostics(diagnostic_updater::DiagnosticStatusWrapper &stat);
   void forget_token();
+  // Caller holds own_m_. Revokes iff `token` is the retained one.
+  bool release_locked(const kinova::interface::Token &token);
 
   rclcpp::Node::SharedPtr node_;
   kinova::interface::ArbitrationSink &arb_;
@@ -64,6 +96,11 @@ private:
   std::unique_ptr<diagnostic_updater::Updater> updater_;
 
   std::mutex m_;
+  // Serializes the ownership handlers with acquire_if_free/release_if_owner.
+  // Never taken by on_estop: an e-stop waits for nothing (grant() refuses
+  // while e-stopped anyway).
+  std::mutex own_m_;
+  std::function<void(ControlEnded)> control_ended_;
   kinova::interface::Token
       retained_token_{}; // the token granted; see on_release
   bool have_retained_ = false;

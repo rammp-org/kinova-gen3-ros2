@@ -467,3 +467,98 @@ TEST_F(ArbitrationServerTest, DiagnosticsReportsErrorWhileEstopped) {
       }
   EXPECT_TRUE(found) << "no DiagnosticStatus named '...Arbitration'";
 }
+
+// ------------------------------------------------- in-process ownership (the
+// held-object stabilizer)
+
+namespace {
+using kinova_gen3_ros2::ControlEnded;
+struct EndedLog {
+  std::mutex m;
+  std::vector<ControlEnded> events;
+  std::vector<ControlEnded> get() {
+    std::lock_guard<std::mutex> l(m);
+    return events;
+  }
+};
+} // namespace
+
+TEST_F(ArbitrationServerTest, AcquireIfFreeGrantsAndRetainsTheToken) {
+  const auto r = plane_->acquire_if_free("stabilizer");
+  ASSERT_TRUE(r.has_value());
+  EXPECT_TRUE(r->accepted);
+  EXPECT_EQ(sink_.log().back(), "grant:stabilizer");
+  // Retained like on_acquire's: the in-process release works with it.
+  EXPECT_TRUE(plane_->release_if_owner(r->token));
+  EXPECT_EQ(sink_.log().back(), "revoke");
+}
+
+TEST_F(ArbitrationServerTest, AcquireIfFreeRefusesWhenOwned) {
+  using Acq = rammp_common_interfaces::srv::AcquireControl;
+  auto areq = std::make_shared<Acq::Request>();
+  areq->owner_id = "orchestrator";
+  ASSERT_NE(call<Acq>("acquire_control", areq), nullptr);
+  EXPECT_FALSE(plane_->acquire_if_free("stabilizer").has_value());
+  EXPECT_EQ(sink_.log(), std::vector<std::string>{"grant:orchestrator"});
+}
+
+TEST_F(ArbitrationServerTest, AcquireIfFreeRefusesWhenEstopped) {
+  publish_estop(kEngaged, "operator");
+  EXPECT_FALSE(plane_->acquire_if_free("stabilizer").has_value());
+  EXPECT_EQ(last_call(), "estop");
+}
+
+TEST_F(ArbitrationServerTest, ReleaseIfOwnerRefusesAfterSeize) {
+  const auto r = plane_->acquire_if_free("stabilizer");
+  ASSERT_TRUE(r.has_value());
+  using Acq = rammp_common_interfaces::srv::AcquireControl;
+  auto areq = std::make_shared<Acq::Request>();
+  areq->owner_id = "orchestrator";
+  sink_.next_token = mktoken(0xCD);
+  ASSERT_NE(call<Acq>("acquire_control", areq), nullptr);
+  // The stabilizer's token is stale: letting go must not take the arm from
+  // the orchestrator.
+  EXPECT_FALSE(plane_->release_if_owner(r->token));
+  EXPECT_EQ(last_call(), "grant:orchestrator");
+}
+
+TEST_F(ArbitrationServerTest, ListenerSeesReleaseRevokeAndEstop) {
+  EndedLog ended;
+  plane_->set_control_ended_listener([&ended](ControlEnded e) {
+    std::lock_guard<std::mutex> l(ended.m);
+    ended.events.push_back(e);
+  });
+  using Acq = rammp_common_interfaces::srv::AcquireControl;
+  using Rel = rammp_common_interfaces::srv::ReleaseControl;
+  using Rev = rammp_common_interfaces::srv::RevokeControl;
+  auto areq = std::make_shared<Acq::Request>();
+  areq->owner_id = "orchestrator";
+  ASSERT_NE(call<Acq>("acquire_control", areq), nullptr);
+  // A refused release is not a release.
+  auto bad = std::make_shared<Rel::Request>();
+  bad->token = mktoken(0x99);
+  ASSERT_NE(call<Rel>("release_control", bad), nullptr);
+  EXPECT_TRUE(ended.get().empty());
+  auto good = std::make_shared<Rel::Request>();
+  good->token = mktoken(0xAB);
+  ASSERT_NE(call<Rel>("release_control", good), nullptr);
+  ASSERT_NE(call<Rev>("revoke_control", std::make_shared<Rev::Request>()),
+            nullptr);
+  publish_estop(kEngaged, "operator");
+  EXPECT_EQ(ended.get(),
+            (std::vector<ControlEnded>{ControlEnded::kReleased,
+                                       ControlEnded::kRevoked,
+                                       ControlEnded::kEstopped}));
+}
+
+TEST_F(ArbitrationServerTest, InProcessReleaseFiresNoEvent) {
+  EndedLog ended;
+  plane_->set_control_ended_listener([&ended](ControlEnded e) {
+    std::lock_guard<std::mutex> l(ended.m);
+    ended.events.push_back(e);
+  });
+  const auto r = plane_->acquire_if_free("stabilizer");
+  ASSERT_TRUE(r.has_value());
+  EXPECT_TRUE(plane_->release_if_owner(r->token));
+  EXPECT_TRUE(ended.get().empty());
+}

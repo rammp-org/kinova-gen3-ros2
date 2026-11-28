@@ -32,7 +32,7 @@ def test_first_command_acquires():
 def test_foreign_owner_needs_confirm_then_acquires():
     c = Control()
     c.on_status(st(True, "orchestrator", 2))
-    d, text = c.request("a", False, 0.0)
+    d, text, _ = c.request("a", False, 0.0)
     assert d is Decision.CONFIRM
     assert text == "orchestrator has the arm. Take it? Its arm motion stops."
     assert c.controller_client is None
@@ -102,9 +102,66 @@ def test_viewer_disconnect_does_not_release():
 
 def test_second_browser_needs_takeover_confirm():
     c = holding_ctl(client="a")
-    d, text = c.request("b", False, 1.0)
+    d, text, _ = c.request("b", False, 1.0)
     assert d is Decision.CONFIRM
     assert text == "Another browser has control. Take over?"
     assert c.controller_client == "a"
     assert c.request("b", True, 2.0)[0] is Decision.PROCEED
     assert c.controller_client == "b"
+
+
+def test_both_reasons_one_confirm_then_force_acquires():
+    c = Control()
+    c.on_status(st(True, "orchestrator", 2))
+    assert c.request("a", True, 0.0) == (Decision.ACQUIRE, "", None)
+    d, text, prev = c.request("b", False, 1.0)
+    assert d is Decision.CONFIRM and prev is None
+    assert (
+        text
+        == "Another browser has control. orchestrator has the arm. Take it? Its arm motion stops."
+    )
+    d, _, prev = c.request("b", True, 2.0)
+    assert d is Decision.ACQUIRE and prev == "a"
+    assert c.controller_client == "b"
+
+
+def test_takeover_reports_previous_controller():
+    c = holding_ctl(client="a")
+    assert c.request("a", False, 1.0)[2] is None
+    assert c.request("b", True, 2.0) == (Decision.PROCEED, "", "a")
+
+
+def test_request_after_own_release_acquires():
+    c = holding_ctl(gen=5)
+    c.on_status(st(True, "arm_panel", 5))
+    c.released()
+    assert c.controller_client is None
+    assert c.request("a", False, 1.0)[0] is Decision.ACQUIRE
+
+
+def test_other_browser_after_idle_release_acquires():
+    c = holding_ctl(client="a", now=0.0)
+    c.on_status(st(True, "arm_panel", 5))
+    assert c.should_idle_release(60.0, False)
+    c.released()
+    assert c.request("b", False, 61.0)[0] is Decision.ACQUIRE
+
+
+def test_release_then_status_reports_no_loss():
+    c = holding_ctl(gen=5)
+    c.released()
+    assert c.on_status(st(False, "", 5)) is None
+    assert c.on_status(st(True, "other", 6)) is None
+
+
+def test_loss_clears_controller():
+    c = holding_ctl(client="a", gen=5)
+    c.on_status(st(True, "other", 6))
+    assert c.controller_client is None
+
+
+def test_lower_generation_ignored_when_not_holding():
+    c = Control()
+    c.on_status(st(True, "x", 7))
+    c.on_status(st(False, "", 3))
+    assert c.request("a", False, 0.0)[0] is Decision.CONFIRM

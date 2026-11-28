@@ -60,3 +60,18 @@ services:
     runtime: nvidia                # JetPack exposes the GPU this way, NOT --gpus
     network_mode: host
     ipc: host
+
+  # The arm test panel (rammp-alternative.panel.yaml). Started by hand next to a
+  # running stack; serves the page on KINOVA_PANEL_PORT, every interface, no auth.
+  # Not in the docs/getting-started.mdx copy on purpose: `docker compose up` there
+  # starts every service, and the panel is opt-in.
+  arm_panel:
+    image: kinova-gen3-ros2:kortex
+    network_mode: host
+    ipc: host
+    command:
+      - ros2
+      - launch
+      - kinova_gen3_panel
+      - panel.launch.py
+      - port:=${KINOVA_PANEL_PORT:-8090}

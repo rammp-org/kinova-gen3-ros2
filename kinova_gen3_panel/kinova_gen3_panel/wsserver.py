@@ -86,6 +86,7 @@ class WsClient:
         self.peer = peer
         self._writer = writer
         self.reason: Optional[str] = None
+        self.task = None
 
     def _drop(self, reason: str) -> None:
         if self.reason is None:
@@ -140,9 +141,12 @@ class PanelServer:
         if self._server is None:
             return
         self._server.close()
-        for c in list(self._clients):
+        clients = list(self._clients)
+        for c in clients:
             c._drop("closed")
-        await asyncio.sleep(0)
+        await asyncio.gather(
+            *(c.task for c in clients if c.task), return_exceptions=True
+        )
         await self._server.wait_closed()
         self._server = None
 
@@ -150,6 +154,12 @@ class PanelServer:
         res = cb(*args)
         if inspect.isawaitable(res):
             await res
+
+    async def _call_safe(self, cb, *args) -> None:
+        try:
+            await self._call(cb, *args)
+        except Exception:
+            log.exception("panel callback failed")
 
     async def _handle(self, reader, writer) -> None:
         try:
@@ -199,23 +209,27 @@ class PanelServer:
             f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\n"
             f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
         ).encode()
-        writer.write(head + (b"" if method == "HEAD" else body))
         try:
+            writer.write(head + (b"" if method == "HEAD" else body))
             await writer.drain()
         except ConnectionError:
             pass
-        writer.close()
+        finally:
+            writer.close()
 
     def _locate(self, path: str) -> Optional[Path]:
-        if ".." in path.split("/"):
+        if "\x00" in path or ".." in path.split("/"):
             return None
         if path.startswith("/pkg/"):
             f = self.resolve_mesh(path)
             return f if f is not None and f.is_file() else None
         rel = "index.html" if path == "/" else path.lstrip("/")
-        f = (self.static_root / rel).resolve()
-        if f.is_relative_to(self.static_root) and f.is_file():
-            return f
+        try:
+            f = (self.static_root / rel).resolve()
+            if f.is_relative_to(self.static_root) and f.is_file():
+                return f
+        except (ValueError, OSError):
+            pass
         return None
 
     async def _serve_ws(self, reader, writer, key: str) -> None:
@@ -227,6 +241,7 @@ class PanelServer:
         )
         peer = writer.get_extra_info("peername")
         client = WsClient(writer, f"{peer[0]}:{peer[1]}" if peer else "?")
+        client.task = asyncio.current_task()
         self._clients.add(client)
         last_rx = time.monotonic()
 
@@ -257,9 +272,15 @@ class PanelServer:
                         text_parts = [payload] if op == 0x1 else None
                     elif text_parts is not None:
                         text_parts.append(payload)
+                        if sum(map(len, text_parts)) > self.max_frame:
+                            raise ProtocolError(1009, "message too large")
                     if fin and text_parts is not None:
-                        text = b"".join(text_parts).decode()
+                        data = b"".join(text_parts)
                         text_parts = None
+                        try:
+                            text = data.decode()
+                        except UnicodeDecodeError:
+                            raise ProtocolError(1007, "invalid utf-8") from None
                         await self._call(self.on_message, client, text)
                     elif fin:
                         text_parts = None
@@ -277,4 +298,4 @@ class PanelServer:
             ping_task.cancel()
             self._clients.discard(client)
             writer.close()
-        await self._call(self.on_disconnect, client, reason)
+        await self._call_safe(self.on_disconnect, client, reason)

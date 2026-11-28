@@ -153,6 +153,7 @@ def test_static_and_traversal(tmp_path):
                 "/%2e%2e/setup.py",
                 "/pkg/x/../../etc/passwd",
                 "/nope",
+                "/%00",
             ):
                 assert (await http_get(port, bad))[0] == 404, bad
 
@@ -165,3 +166,96 @@ def test_frame_header_sizes():
     assert encode_frame(b"x" * 126, 1, False)[1] == 126
     assert encode_frame(b"x" * 70000, 1, False)[1] == 127
     assert struct.unpack(">Q", encode_frame(b"x" * 70000, 1, False)[2:10])[0] == 70000
+
+
+def test_dotdot_guard_direct(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "index.html").write_text("x")
+    srv = PanelServer(tmp_path, lambda p: None, None, None, None)
+    assert srv._locate("/index.html") is not None
+    # would resolve inside the root if ".." were followed
+    assert srv._locate("/sub/../index.html") is None
+
+
+def test_live_client_not_timed_out(tmp_path):
+    async def main():
+        async with running(tmp_path, ping_s=0.1, dead_s=0.3) as (port, events):
+            c = await connect(port)
+            end = asyncio.get_running_loop().time() + 1.0
+            while asyncio.get_running_loop().time() < end:
+                try:
+                    await c.recv_json(timeout=0.05)  # answers pings with pongs
+                except asyncio.TimeoutError:
+                    pass
+            assert not [e for e in events if e[0] == "disc"]
+            await c.send_json({"ok": 1})
+            assert await c.recv_json() == {"ok": 1}
+
+    run(main())
+
+
+def test_fragmented_message_capped(tmp_path):
+    async def main():
+        async with running(tmp_path, max_frame=100) as (port, events):
+            c = await connect(port)
+            for i in range(3):
+                await c.send_raw(b"x" * 60, 0x1 if i == 0 else 0x0, fin=False)
+            assert await c.recv_close_code() == 1009
+            assert await wait_for_event(events, "disc") == "error"
+
+    run(main())
+
+
+def test_invalid_utf8_closes_1007(tmp_path):
+    async def main():
+        async with running(tmp_path) as (port, events):
+            c = await connect(port)
+            await c.send_raw(b"\xff\xfe")
+            assert await c.recv_close_code() == 1007
+
+    run(main())
+
+
+def test_stop_fires_disconnect_before_returning(tmp_path):
+    async def main():
+        events = []
+        srv = PanelServer(
+            tmp_path,
+            lambda p: None,
+            on_connect=lambda c: events.append("connect"),
+            on_message=lambda c, t: None,
+            on_disconnect=lambda c, r: events.append(("disc", r)),
+        )
+        port = await srv.start("127.0.0.1", 0)
+        await connect(port)
+        while "connect" not in events:
+            await asyncio.sleep(0.01)
+        await srv.stop()
+        assert events.count(("disc", "closed")) == 1
+
+    run(main())
+
+
+def test_disconnect_once_when_callbacks_raise(tmp_path):
+    async def main():
+        events = []
+
+        def boom(c, t):
+            raise RuntimeError("x")
+
+        def bad_disc(c, r):
+            events.append(r)
+            raise RuntimeError("y")
+
+        srv = PanelServer(tmp_path, lambda p: None, lambda c: None, boom, bad_disc)
+        port = await srv.start("127.0.0.1", 0)
+        c = await connect(port)
+        await c.send_json({"a": 1})
+        for _ in range(50):
+            if events:
+                break
+            await asyncio.sleep(0.01)
+        await srv.stop()
+        assert events == ["error"]
+
+    run(main())

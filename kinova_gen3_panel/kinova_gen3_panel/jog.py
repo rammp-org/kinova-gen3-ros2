@@ -119,6 +119,16 @@ class JogStream:
         elif self._state != _CLOSED:
             self._drop()  # we did not ask for it
 
+    def closing(self) -> bool:
+        """The caller closes the open stream itself (e.g. on release).
+
+        Marks the close as asked, so closed() then does not latch. False if not open.
+        """
+        if self._state != _OPEN:
+            return False
+        self._state = _CLOSING
+        return True
+
     def _drop(self) -> None:
         self._state = _CLOSED
         self._latched = True

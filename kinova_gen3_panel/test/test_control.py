@@ -187,3 +187,12 @@ def test_reset_when_not_holding_reports_nothing():
     assert c.reset() is None
     c.on_status(st(False, "", 1))
     assert c.request("a", False, 0.0)[0] is Decision.ACQUIRE
+
+
+def test_reset_mid_acquire_clears_controller():
+    c = Control()
+    c.on_status(st())
+    assert c.request("a", False, 0.0)[0] is Decision.ACQUIRE
+    assert c.reset() is None
+    assert c.controller_client is None
+    assert c.request("b", False, 1.0)[0] is Decision.ACQUIRE

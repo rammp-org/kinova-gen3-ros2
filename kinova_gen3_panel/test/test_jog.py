@@ -226,3 +226,23 @@ def test_unhashable_axis_returns_none():
 def test_near_zero_quaternion_returns_none():
     assert jog_command("ee", "x", 1, 1, "tool", (1e-200, 0.0, 0.0, 0.0)) is None
     assert jog_command("ee", "x", 1, 1, "tool", (1e-7, 0.0, 0.0, 0.0)) is None
+
+
+def test_caller_close_is_asked_and_does_not_latch():
+    js = make()
+    open_stream(js)
+    js.stop(0.01)
+    assert js.closing()  # the caller closes the open stream itself (release)
+    assert js.tick(0.02).kind == "idle"  # no second close, no sends
+    js.closed()
+    assert not js.active
+    js.held("ee_twist", V, 0.5)  # a fresh press after the close works at once
+    assert js.tick(0.5).kind == "open"
+
+
+def test_caller_close_only_when_open():
+    js = make()
+    assert not js.closing()
+    js.held("ee_twist", V, 0.0)
+    assert js.tick(0.0).kind == "open"  # opening
+    assert not js.closing()

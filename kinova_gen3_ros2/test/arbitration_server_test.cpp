@@ -545,10 +545,9 @@ TEST_F(ArbitrationServerTest, ListenerSeesReleaseRevokeAndEstop) {
   ASSERT_NE(call<Rev>("revoke_control", std::make_shared<Rev::Request>()),
             nullptr);
   publish_estop(kEngaged, "operator");
-  EXPECT_EQ(ended.get(),
-            (std::vector<ControlEnded>{ControlEnded::kReleased,
-                                       ControlEnded::kRevoked,
-                                       ControlEnded::kEstopped}));
+  EXPECT_EQ(ended.get(), (std::vector<ControlEnded>{ControlEnded::kReleased,
+                                                    ControlEnded::kRevoked,
+                                                    ControlEnded::kEstopped}));
 }
 
 TEST_F(ArbitrationServerTest, InProcessReleaseFiresNoEvent) {

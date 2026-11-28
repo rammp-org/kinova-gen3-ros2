@@ -153,7 +153,8 @@ int main(int argc, char **argv) {
   Eigen::Matrix3d R_mount_base; // the base IMU's frame in arm_mount
   try {
     const auto q = kinova_gen3_ros2::base_in_mount(*urdf_xml);
-    R_mount_base = Eigen::Quaterniond(q[0], q[1], q[2], q[3]).toRotationMatrix();
+    R_mount_base =
+        Eigen::Quaterniond(q[0], q[1], q[2], q[3]).toRotationMatrix();
     dyn.emplace(UrdfXml{*urdf_xml}, ee_frame);
     pump_dyn.emplace(UrdfXml{*urdf_xml}, ee_frame);
     if (use_sim)
@@ -467,7 +468,8 @@ int main(int argc, char **argv) {
       [&snap, imu_pub, node] {
         JointFeedback fb;
         if (snap.load(fb) && fb.base_imu.valid)
-          imu_pub->publish(kinova_gen3_ros2::to_imu_msg(fb.base_imu, node->now()));
+          imu_pub->publish(
+              kinova_gen3_ros2::to_imu_msg(fb.base_imu, node->now()));
       },
       imu_group);
 

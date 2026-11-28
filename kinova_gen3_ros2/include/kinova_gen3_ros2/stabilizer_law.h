@@ -17,11 +17,11 @@ struct StabilizerLawConfig {
   double kd = 1.0; // on the chair's tilt rate (April)
   double max_tilt_rad = 25.0 * 3.14159265358979323846 / 180.0;
   double max_rate_rad_s = 1.5;
-  double ramp_s = 0.5;       // correction ramps in over this at start
+  double ramp_s = 0.5;        // correction ramps in over this at start
   double accel_lpf_hz = 15.0; // light filter on the acceleration the law uses
-  double start_lpf_s = 0.5;  // slow filter "object up" is recorded against
-  double bias_lpf_s = 2.0;   // gyro bias estimate, while still and idle
-  double min_accel = 2.0;    // |a| below this (m/s^2): up is unusable
+  double start_lpf_s = 0.5;   // slow filter "object up" is recorded against
+  double bias_lpf_s = 2.0;    // gyro bias estimate, while still and idle
+  double min_accel = 2.0;     // |a| below this (m/s^2): up is unusable
 };
 
 class StabilizerLaw {
@@ -44,7 +44,7 @@ public:
   kinova::Pose step(double dt);
   void stop() { in_session_ = false; }
 
-  double tilt_rad() const;  // the correction's angle from the start orientation
+  double tilt_rad() const; // the correction's angle from the start orientation
   bool at_limit() const { return at_limit_; }
   Eigen::Vector3d gyro_bias() const { return bias_; }
   // up = -a/|a| from the filtered acceleration, in arm_mount.

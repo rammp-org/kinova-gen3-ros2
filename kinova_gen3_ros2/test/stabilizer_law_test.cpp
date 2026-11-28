@@ -13,7 +13,8 @@ kinova::Pose start_pose() {
   kinova::Pose p;
   p.p = Vector3d(0.4, -0.1, 0.3);
   // A grasp that is NOT tool-Y-up, so recording "object up" matters.
-  p.R = Eigen::Quaterniond(Eigen::AngleAxisd(0.7, Vector3d(1, 2, 3).normalized()));
+  p.R = Eigen::Quaterniond(
+      Eigen::AngleAxisd(0.7, Vector3d(1, 2, 3).normalized()));
   return p;
 }
 double angle(const Eigen::Quaterniond &a, const Eigen::Quaterniond &b) {

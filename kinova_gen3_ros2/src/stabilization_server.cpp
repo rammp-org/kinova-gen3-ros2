@@ -53,8 +53,8 @@ StabilizationServer::StabilizationServer(rclcpp::Node::SharedPtr node,
       rclcpp::CallbackGroupType::MutuallyExclusive);
   client_ = node_->create_client<GetWorldState>(
       kWorldStateService, rmw_qos_profile_services_default, group_);
-  poll_timer_ = node_->create_wall_timer(std::chrono::milliseconds(100),
-                                         [this] { poll(); }, group_);
+  poll_timer_ = node_->create_wall_timer(
+      std::chrono::milliseconds(100), [this] { poll(); }, group_);
 
   updater_ = std::make_unique<diagnostic_updater::Updater>(node_);
   updater_->setHardwareID("kinova_gen3");
@@ -120,8 +120,7 @@ void StabilizationServer::poll() {
         in_flight_ = false;
         const auto held = parse_holding(f.get()->snapshot_json);
         if (!held) {
-          RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(),
-                               10000,
+          RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 10000,
                                "stabilization: %s returned an unparseable "
                                "world state; treating it as nothing held",
                                kWorldStateService);
@@ -139,7 +138,8 @@ void StabilizationServer::diagnostics(
   std::string summary = r.detail;
   if (r.holds_arm)
     summary += "; holds the arm: other commands are refused until it lets go";
-  const bool warn = r.at_limit || (!r.imu_valid && r.phase != StabilizerPhase::kOff);
+  const bool warn =
+      r.at_limit || (!r.imu_valid && r.phase != StabilizerPhase::kOff);
   if (r.at_limit)
     summary += "; at the tilt limit";
   if (!r.imu_valid && r.phase != StabilizerPhase::kOff)
@@ -149,6 +149,7 @@ void StabilizationServer::diagnostics(
   stat.add("tilt_deg", r.tilt_deg);
   stat.add("at_limit", r.at_limit);
   stat.add("imu_valid", r.imu_valid);
-  stat.add("last_stop", r.last_stop.empty() ? std::string("(none)") : r.last_stop);
+  stat.add("last_stop",
+           r.last_stop.empty() ? std::string("(none)") : r.last_stop);
 }
 } // namespace kinova_gen3_ros2

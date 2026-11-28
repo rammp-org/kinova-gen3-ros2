@@ -85,5 +85,7 @@ kinova::Pose StabilizerLaw::step(double dt) {
   return out;
 }
 
-double StabilizerLaw::tilt_rad() const { return Eigen::AngleAxisd(Rc_).angle(); }
+double StabilizerLaw::tilt_rad() const {
+  return Eigen::AngleAxisd(Rc_).angle();
+}
 } // namespace kinova_gen3_ros2

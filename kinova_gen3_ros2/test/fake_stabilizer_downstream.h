@@ -33,7 +33,8 @@ struct FakeStabilizerDownstream : public CommandSink,
   GoalResponse on_trajectory_goal(const TrajectoryGoal &) override {
     return GoalResponse::kAccept;
   }
-  void on_trajectory_accepted(const GoalId &, const TrajectoryGoal &) override {}
+  void on_trajectory_accepted(const GoalId &, const TrajectoryGoal &) override {
+  }
   CancelResponse on_trajectory_cancel(const CancelRequest &) override {
     return CancelResponse::kAccept;
   }

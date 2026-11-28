@@ -91,7 +91,8 @@ bool Stabilizer::start_session(double now_s, std::string &why) {
   // The momentum observer does not model the chair's acceleration, so loosen
   // detection while holding the arm (detection stays on).
   prev_contact_ = ports_.sup.on_query_contact();
-  if (prev_contact_.enabled && prev_contact_.profile != ContactProfile::kLoose) {
+  if (prev_contact_.enabled &&
+      prev_contact_.profile != ContactProfile::kLoose) {
     ContactThresholdsRequest r;
     r.profile = ContactProfile::kLoose;
     r.token = token_;
@@ -169,8 +170,8 @@ void Stabilizer::tick(double now_s) {
                       law_.observe(fb.base_imu.accel, fb.base_imu.gyro, dt);
   const ArbitrationStatus st = ports_.arb.status();
   const bool link = ports_.link_running();
-  const bool latched =
-      ports_.sup.on_query_contact().status.phase == kinova::ContactPhase::kLatched;
+  const bool latched = ports_.sup.on_query_contact().status.phase ==
+                       kinova::ContactPhase::kLatched;
   const bool stream_open = ports_.stream.on_query_stream().open;
   if (!link || latched)
     disarm();
@@ -277,7 +278,8 @@ void Stabilizer::tick(double now_s) {
   report_.phase =
       easing_ ? StabilizerPhase::kEasingOut : StabilizerPhase::kStabilizing;
   report_.tilt_deg = law_.tilt_rad() * kRad2Deg;
-  report_.detail = easing_ ? "letting go: " + ease_why_ : tilt_text(report_.tilt_deg);
+  report_.detail =
+      easing_ ? "letting go: " + ease_why_ : tilt_text(report_.tilt_deg);
   report_.at_limit = law_.at_limit();
   report_.imu_valid = imu_ok;
   report_.holds_arm = true;

@@ -33,8 +33,8 @@ enum class StabilizerPhase { kOff, kIdle, kWaiting, kStabilizing, kEasingOut };
 
 struct StabilizerReport {
   StabilizerPhase phase = StabilizerPhase::kIdle;
-  std::string detail;     // "idle: nothing held", "waiting: ...", ...
-  std::string last_stop;  // why the last session ended, "" if none yet
+  std::string detail;    // "idle: nothing held", "waiting: ...", ...
+  std::string last_stop; // why the last session ended, "" if none yet
   double tilt_deg = 0.0;
   bool at_limit = false;
   bool imu_valid = false;

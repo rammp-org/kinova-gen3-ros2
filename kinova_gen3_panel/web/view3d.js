@@ -8,6 +8,8 @@ const tok = v => getComputedStyle(document.documentElement).getPropertyValue('--
 const col = v => new THREE.Color(tok(v));
 const ARM_JOINTS = [1, 2, 3, 4, 5, 6, 7].map(i => `arm_joint_${i}`);
 const MM = 1000; // scene units are mm; the URDF is in m
+// Tooltips go to innerHTML in ax-three.js; names come from the URDF and cuRobo.
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 export function createView(container, { onPick, onStatus }) {
   const v = axScene(container, { units: 'mm', floor: 700, camera: [1300, 950, 1300], target: [0, 330, 0], triad: false });
@@ -83,7 +85,7 @@ export function createView(container, { onPick, onStatus }) {
       m.add(lines);
       m.userData.edges = lines;
       const k = joint ? ARM_JOINTS.indexOf(joint.name) : -1;
-      const name = link ? link.name : 'link';
+      const name = esc(link ? link.name : 'link');
       v.pickable(m, () => k >= 0 && q && q[k] != null
         ? `J${k + 1} · ${name}<br>${(q[k] * 180 / Math.PI).toFixed(1)}°`
         : name, k >= 0 ? () => onPick(k) : () => onPick(-1));
@@ -127,7 +129,7 @@ export function createView(container, { onPick, onStatus }) {
       const [x, y, z, qw, qx, qy, qz] = b.pose;
       m.position.set(x, y, z);
       m.quaternion.set(qx, qy, qz, qw);
-      v.pickable(m, `${b.name || 'obstacle'} · ${b.layer || 'world'}<br>${b.dims.map(d => (d * MM).toFixed(0)).join(' × ')} mm`);
+      v.pickable(m, `${esc(b.name || 'obstacle')} · ${esc(b.layer || 'world')}<br>${esc(b.dims.map(d => (d * MM).toFixed(0)).join(' × '))} mm`);
       boxes.add(m);
     }
     showOverlay();

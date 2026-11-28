@@ -28,8 +28,8 @@ function connect() {
   setLink('connecting');
   const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   ws = sock;
-  sock.onopen = () => { if (ws === sock) { backoff = 250; linkUp = true; stateAt = performance.now(); setLink('up'); } };
-  sock.onmessage = e => { if (ws === sock) { try { onMessage(JSON.parse(e.data)); } catch (err) { console.error(err); } } };
+  sock.onopen = () => { if (ws === sock) { linkUp = true; stateAt = performance.now(); setLink('up'); } };
+  sock.onmessage = e => { if (ws === sock) { backoff = 250; try { onMessage(JSON.parse(e.data)); } catch (err) { console.error(err); } } };
   sock.onerror = () => { if (ws === sock) stopHold(false); };
   sock.onclose = () => { if (ws === sock) lost(); };
 }
@@ -101,7 +101,7 @@ const viewOnly = () => !!(st && st.role === 'viewer' && st.control && st.control
 const canCommand = () => connected() && has('arm') && !viewOnly();
 const estopped = () => !!(st && st.estop && (st.estop.state === 'engaged' || st.estop.state === 'releasing'));
 const goalActive = () => !!(st && st.goal && !TERMINAL.includes(String(st.goal.phase).toLowerCase()));
-const jogAllowed = () => canCommand() && !estopped() && !goalActive();
+const jogAllowed = () => canCommand() && !estopped() && !goalActive() && !pending;
 
 // ---------------------------------------------------------------- hold-to-jog
 function startHold(msg, key, btn) {
@@ -130,6 +130,7 @@ function explainJog() {
   else if (estopped()) flash('warning', 'The panel e-stop is engaged. Release it first.');
   else if (goalActive()) flash('warning', 'A planned move is running. Cancel it to jog.');
   else if (viewOnly()) flash('warning', 'View only: another browser has control. Take over first.');
+  else if (pending) flash('warning', 'Answer the confirm first.');
 }
 
 function holdButton(btn, msg) {
@@ -154,7 +155,7 @@ window.addEventListener('keydown', e => {
   e.preventDefault();
   startHold({ target: 'ee', axis: k[0], dir: k[1] }, e.key.toLowerCase(), $(`jog-${k[0]}-${k[1]}`));
 });
-window.addEventListener('keyup', () => { if (hold && hold.key) stopHold(); });
+window.addEventListener('keyup', e => { if (hold && hold.key && e.key.toLowerCase() === hold.key) stopHold(); });
 window.addEventListener('blur', () => stopHold());
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') stopHold(); });
 window.addEventListener('pagehide', () => stopHold());

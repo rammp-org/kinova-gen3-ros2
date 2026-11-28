@@ -108,6 +108,22 @@ class Control:
         if self._status is not None:
             self._status = replace(self._status, owned=False, owner_id="")
 
+    def reset(self) -> Optional[str]:
+        """The arm node went away: its generation counter restarts with it.
+
+        Forget the highest generation, the token and holding. Returns
+        "arm node restarted" if we were holding (the caller stops motion), else None.
+        """
+        was = self._holding
+        self._max_gen = 0
+        self._generation = 0
+        self._token = None
+        self._holding = False
+        if was:
+            self._controller = None
+            return "arm node restarted"
+        return None
+
     def touch(self, now: float) -> None:
         self._last_cmd = now
 

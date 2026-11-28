@@ -165,3 +165,25 @@ def test_lower_generation_ignored_when_not_holding():
     c.on_status(st(True, "x", 7))
     c.on_status(st(False, "", 3))
     assert c.request("a", False, 0.0)[0] is Decision.CONFIRM
+
+
+def test_reset_while_holding_reports_restart_and_accepts_low_generation():
+    c = holding_ctl(client="a", gen=9)
+    c.on_status(st(True, "arm_panel", 9))
+    assert c.reset() == "arm node restarted"
+    assert not c.holding and c.token is None and c.controller_client is None
+    # The restarted arm node counts generations from scratch: not stale.
+    c.on_status(st(True, "x", 1))
+    assert c.request("a", False, 0.0)[0] is Decision.CONFIRM
+    c.on_status(st(False, "", 2))
+    assert c.request("a", False, 0.0)[0] is Decision.ACQUIRE
+    c.acquired(b"u" * 16, 3)
+    assert c.holding and c.generation == 3
+
+
+def test_reset_when_not_holding_reports_nothing():
+    c = Control()
+    c.on_status(st(True, "x", 7))
+    assert c.reset() is None
+    c.on_status(st(False, "", 1))
+    assert c.request("a", False, 0.0)[0] is Decision.ACQUIRE

@@ -29,7 +29,7 @@ state JSON).
 - Law: `up = -a/|a|` (April's sign; to be confirmed by the on-arm check), expressed in `arm_mount`
   through the URDF's fixed `arm_mount -> arm_base_link` rotation; PD on tilt error + gyro rate,
   Kp = 8, Kd = 1; no yaw; position held.
-- Limits: tilt <= 25 deg from the start orientation (hold at the limit), tilt rate <= 1.5 rad/s;
+- Limits: tilt \<= 25 deg from the start orientation (hold at the limit), tilt rate \<= 1.5 rad/s;
   ramp-in 0.5 s; self-initiated end eases onto the last target for 0.5 s before closing.
 - Contact: `PROFILE_LOOSE` while it holds the arm, the previous profile restored on letting go;
   detection stays on.
@@ -57,7 +57,7 @@ state JSON).
    `on_query_stream().open == false`; ends without easing, releases, disarms. Test:
    `Stabilizer.CoreClosedStreamEnds`.
 
----
+______________________________________________________________________
 
 ## Part A: kinova-gen3-driver (`~/atdev/kinova-gen3-driver-base-imu`)
 
@@ -99,7 +99,7 @@ the arm idle. IMU-dependent on-arm work waits for its verdict.
 - [ ] Tests pass; `rt_safety_test` green; benchmark after; record both in the PR.
 - [ ] Commit, push, draft PR (unslop the description).
 
----
+______________________________________________________________________
 
 ## Part B: kinova-gen3-ros2 (this worktree)
 
@@ -180,7 +180,7 @@ not in a session and `|a_lpf - a_slow| < 0.3` and `|g - b| < 0.1`.
 
 - [ ] Tests: `StillChairHoldsStartPose`, `BrakingTiltsObjectUpTowardSpecificForce` (constant
   forward accel -> object up converges to `u` within 1 deg in 1 s), `TiltLimitHolds` (huge accel ->
-  tilt <= 25 deg, `at_limit()`), `RateLimitHolds` (step in up -> per-tick angle step <= 1.5*dt),
+  tilt \<= 25 deg, `at_limit()`), `RateLimitHolds` (step in up -> per-tick angle step \<= 1.5\*dt),
   `RampInIsSmooth` (first 0.5 s rates scale linearly, no step), `NoYaw` (pure gyro yaw -> R_c
   stays identity), `PositionHeld`, `RejectsZeroAcceleration`, `GyroBiasLearnedWhileStill`.
 

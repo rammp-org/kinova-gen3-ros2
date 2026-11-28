@@ -15,5 +15,6 @@ export default {
   interface: 'Interface reference',
   'guide-goto-actions': 'Planned moves',
   'guide-goto-ee-pose': 'Going to an EE pose',
+  'guide-stabilization': 'Held-object stabilization',
   troubleshooting: 'Troubleshooting'
 }

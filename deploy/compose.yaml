@@ -69,6 +69,10 @@ services:
     image: kinova-gen3-ros2:kortex
     network_mode: host
     ipc: host
+    # `ros2 launch` as PID 1 ignores SIGTERM for its children: docker stop would
+    # SIGKILL the panel after 10 s, with no goal cancel and no release_control.
+    # On SIGINT it passes SIGINT on, and the panel cancels, releases and exits.
+    stop_signal: SIGINT
     command:
       - ros2
       - launch

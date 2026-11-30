@@ -1,4 +1,4 @@
-/* Arm test panel layout, on top of vendor/ax/tokens.css. */
+/* Arm control panel layout, on top of vendor/ax/tokens.css. */
 body { margin: 0; }
 .mono { font-family: var(--ax-font-mono); font-weight: 500; }
 .page { max-width: 1400px; padding-top: 18px; }

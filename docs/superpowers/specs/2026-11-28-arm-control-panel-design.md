@@ -1,4 +1,4 @@
-# Arm test panel: a web page on the Jetson that exercises the arm
+# Arm control panel: a web page on the Jetson that exercises the arm
 
 Date: 2026-11-28. Status: design approved 2026-11-28; handed off for planning and implementation.
 Lives in: kinova-gen3-ros2 (new Python package next to `kinova_gen3_ros2`).
@@ -43,10 +43,10 @@ hands control back and forth with the rest of the system without any of that.
 1. **A small Python ROS node that also serves the page (picked, Swapnil).** The browser
    talks only to the node over one WebSocket; the node does the ROS work and owns the
    jog stream, the token and the e-stop messages.
-2. A static page over the already-deployed Foxglove bridge. No new process, but the
+1. A static page over the already-deployed Foxglove bridge. No new process, but the
    Humble bridge likely can't send action goals (all moves are actions), and jog
    setpoints would stream straight from the browser over Wi-Fi.
-3. rosbridge plus roslibjs. Generic, but another service known for CPU cost, and all ROS
+1. rosbridge plus roslibjs. Generic, but another service known for CPU cost, and all ROS
    and token handling moves into browser code.
 
 **Collision model source.** (a) A small addition to cuRobo that publishes its spheres and
@@ -73,13 +73,13 @@ The node checks for the topics, services and actions it uses at startup and ever
 seconds. The page shows each feature as available or as one muted line ("cuRobo isn't
 running").
 
-| Feature | Needs |
-|---|---|
-| Live data, jog, modes, gripper, clear faults, e-stop, control handoff, 3D model | arm node |
-| Recover joint limits | `/recover_joint_limits` (fault-recovery work) |
-| Owner names in the control bar | orchestrator, if `/control_status` doesn't already say |
-| Presets, planned moves (`go_to_preset`, `go_to_joint_config`, `go_to_ee_pose`) | cuRobo |
-| Collision spheres and world overlay | cuRobo's new collision-model topic |
+| Feature                                                                         | Needs                                                  |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| Live data, jog, modes, gripper, clear faults, e-stop, control handoff, 3D model | arm node                                               |
+| Recover joint limits                                                            | `/recover_joint_limits` (fault-recovery work)          |
+| Owner names in the control bar                                                  | orchestrator, if `/control_status` doesn't already say |
+| Presets, planned moves (`go_to_preset`, `go_to_joint_config`, `go_to_ee_pose`)  | cuRobo                                                 |
+| Collision spheres and world overlay                                             | cuRobo's new collision-model topic                     |
 
 ### Control handoff
 
@@ -128,8 +128,7 @@ mode; mode is a property of each stream or goal, so switching is just the next c
 
 ### Fault handling
 
-- **Clear faults** calls `/clear_faults`, shown with the `Arm link` and `Contact
-  detection` state and the driver's reason text.
+- **Clear faults** calls `/clear_faults`, shown with the `Arm link` and `Contact detection` state and the driver's reason text.
 - **Recover joint limits** calls `/recover_joint_limits` when that service exists.
 
 ### E-stop

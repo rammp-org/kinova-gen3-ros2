@@ -1,4 +1,4 @@
-// Arm test panel page. Talks only to the panel node over one WebSocket (/ws).
+// Arm control panel page. Talks only to the panel node over one WebSocket (/ws).
 // The node is the authority on every safety rule; this page also does its part:
 // held jog messages come only from a 50 ms timer started by a press, and every
 // way of letting go (release, blur, hidden tab, lost socket) stops it.

@@ -32,7 +32,7 @@ setup(
     zip_safe=True,
     maintainer="Swapnil Pande",
     maintainer_email="swapnil.pande98@gmail.com",
-    description="Web test panel for the Kinova Gen3 arm.",
+    description="Arm control panel for the Kinova Gen3.",
     license="Proprietary",
     entry_points={"console_scripts": ["arm_panel = kinova_gen3_panel.node:main"]},
 )

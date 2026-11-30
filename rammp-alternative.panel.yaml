@@ -1,4 +1,4 @@
-# The arm test panel: a web page and one WebSocket for jogging and checking the arm.
+# The arm control panel: a web page and one WebSocket for jogging and checking the arm.
 #
 # A fourth container of this module, same image as the driver, started by hand
 # next to a running stack (no profile should select it). It talks only to the arm

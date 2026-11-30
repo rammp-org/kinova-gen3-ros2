@@ -1,4 +1,4 @@
-"""The arm test panel: ros2 launch kinova_gen3_panel panel.launch.py [port:=8090] [host:=0.0.0.0]"""
+"""The arm control panel: ros2 launch kinova_gen3_panel panel.launch.py [port:=8090] [host:=0.0.0.0]"""
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument

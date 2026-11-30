@@ -61,7 +61,7 @@ services:
     network_mode: host
     ipc: host
 
-  # The arm test panel (rammp-alternative.panel.yaml). Started by hand next to a
+  # The arm control panel (rammp-alternative.panel.yaml). Started by hand next to a
   # running stack; serves the page on KINOVA_PANEL_PORT, every interface, no auth.
   # Not in the docs/getting-started.mdx copy on purpose: `docker compose up` there
   # starts every service, and the panel is opt-in.

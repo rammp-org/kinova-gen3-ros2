@@ -1,6 +1,6 @@
-# Arm test panel
+# Arm control panel
 
-The arm test panel is a web page, served by a small ROS 2 node on the Jetson, for
+The arm control panel is a web page, served by a small ROS 2 node on the Jetson, for
 exercising the arm: live data, a 3D model, jogging, planned moves, the gripper, fault
 clearing and an e-stop. It is for the people testing the arm. It is not an end-user UI.
 

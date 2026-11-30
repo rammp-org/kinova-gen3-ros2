@@ -2,7 +2,7 @@
 <package format="3">
   <name>kinova_gen3_panel</name>
   <version>2.1.0</version>
-  <description>Web test panel for the Kinova Gen3 arm: a static page and one WebSocket served from an rclpy node.</description>
+  <description>Arm control panel for the Kinova Gen3: a static page and one WebSocket served from an rclpy node.</description>
   <maintainer email="swapnil.pande98@gmail.com">Swapnil Pande</maintainer>
   <license>Proprietary</license>
   <exec_depend>rclpy</exec_depend>

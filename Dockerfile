@@ -86,7 +86,7 @@ COPY kinova_gen3_ros2/package.xml       src/kinova_gen3_ros2/kinova_gen3_ros2/pa
 # The description too: arm_state_publisher runs from THIS image and renders the
 # model at launch, so xacro and the upstream descriptions are run-time deps.
 COPY kinova_gen3_description/package.xml src/kinova_gen3_ros2/kinova_gen3_description/package.xml
-# The web test panel (pure Python): its run-time deps come from the same rosdep pass.
+# The arm control panel (pure Python): its run-time deps come from the same rosdep pass.
 COPY kinova_gen3_panel/package.xml      src/kinova_gen3_ros2/kinova_gen3_panel/package.xml
 RUN source /opt/ros/humble/setup.bash && \
     source /ros2_ws/install/setup.bash && \

@@ -5,6 +5,10 @@
 - New package `kinova_gen3_panel`: a web page and rclpy node (`arm_panel`) for testing the
   arm through the arm node, with jogging, planned moves, an e-stop and live data. It has
   no authentication and binds all interfaces by default; see `docs/panel.md`.
+- The image builds `FROM rammp-base:2.3.0-jp6` (was `2.2.0-jp6`), which carries
+  rammp-interfaces-ros2 2.2.0. That release only adds `AddObstacles` and
+  `CollisionBox` to `rammp_arm_interfaces`, which this node does not use. The base's
+  Cyclone config is unchanged.
 
 ## 2.1.0 — 2026-11-16
 

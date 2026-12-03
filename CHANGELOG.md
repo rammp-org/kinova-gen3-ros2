@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `/go_to_ee_pose` takes `preferred_joints` (#92): the arm configuration a pose goal
+  should end near, forwarded to RAMMP-CuRobo's `PlanToPose.preferred_joints`. Empty
+  means today's behaviour; a length other than 0 or 7, or a non-finite value, is
+  refused. Needs rammp-interfaces-ros2 and RAMMP-CuRobo releases that carry the field
+  (see the PR); the base image and RAMMP-CuRobo pins move when they exist.
+  *Do:* nothing; a goal without the field behaves as before.
 - New package `kinova_gen3_panel`: a web page and rclpy node (`arm_panel`) for testing the
   arm through the arm node, with jogging, planned moves, an e-stop and live data. It has
   no authentication and binds all interfaces by default; see `docs/panel.md`.

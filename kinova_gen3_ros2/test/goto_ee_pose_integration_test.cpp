@@ -607,6 +607,33 @@ TEST_F(GotoServerTest, AnUnknownHoldModeIsRefusedNotTreatedAsFree) {
   EXPECT_EQ(r.fake.pose_goals_received(), 0);
 }
 
+TEST_F(GotoServerTest, PreferredJointsReachThePlanner) {
+  Rig r("goto_it_preferred");
+  auto goal = base_goal();
+  goal.preferred_joints = {0.47, 0.26, 3.12, -2.27, 0.0, 0.96, 1.57};
+  EXPECT_EQ(send_goal(r.node, goal), result_code::kSuccessful);
+  EXPECT_EQ(r.fake.last_preferred_joints(), goal.preferred_joints);
+}
+
+TEST_F(GotoServerTest, AnUnusablePreferredJointsIsRefused) {
+  Rig r("goto_it_badpreferred");
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  for (const std::vector<double> &bad :
+       {std::vector<double>{0.0}, std::vector<double>(6, 0.0),
+        std::vector<double>(8, 0.0),
+        std::vector<double>{0.0, 0.0, 0.0, nan, 0.0, 0.0, 0.0},
+        std::vector<double>{0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                            std::numeric_limits<double>::infinity()}}) {
+    auto goal = base_goal();
+    goal.preferred_joints = bad;
+    EXPECT_EQ(send_goal(r.node, goal), kRefused)
+        << bad.size() << " preferred joints";
+  }
+  EXPECT_EQ(r.fake.pose_goals_received(), 0)
+      << "a plan was dispatched: refusal did not happen at validate";
+  EXPECT_FALSE(r.sup.got_goal);
+}
+
 TEST_F(GotoServerTest, SpeedScaleReachesTheTrajectoryGoal) {
   Rig r("goto_it_speed");
   auto goal = base_goal();
@@ -623,6 +650,8 @@ TEST_F(GotoServerTest, AGoalUsingNoNewFieldsBehavesAsBefore) {
   EXPECT_EQ(r.fake.last_hold(),
             rammp_curobo_interfaces::action::PlanToPose::Goal::HOLD_NONE)
       << "a goal that asked for nothing reached the planner holding something";
+  EXPECT_TRUE(r.fake.last_preferred_joints().empty())
+      << "a goal that asked for nothing reached the planner preferring joints";
   EXPECT_DOUBLE_EQ(r.sup.last_goal.speed_scale, 1.0);
 }
 

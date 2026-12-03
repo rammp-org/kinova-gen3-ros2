@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include <optional>
 #include <string>
 #include "rammp_arm_interfaces/action/go_to_ee_pose.hpp"
@@ -53,13 +54,24 @@ protected:
              ", HOLD_LEVEL=" + std::to_string(Action::Goal::HOLD_LEVEL) +
              " or HOLD_FIXED=" + std::to_string(Action::Goal::HOLD_FIXED) + ")";
     }
+    // Empty is no preference. Anything else must be a whole, finite arm
+    // configuration: the planner would seed IK from a NaN or a partial one.
+    const auto &pref = goal.preferred_joints;
+    if (!pref.empty() && pref.size() != static_cast<size_t>(kinova::kNumJoints))
+      return "GoToEEPose: preferred_joints has " + std::to_string(pref.size()) +
+             " values (expected 0 for no preference, or " +
+             std::to_string(kinova::kNumJoints) + ")";
+    for (size_t i = 0; i < pref.size(); ++i)
+      if (!std::isfinite(pref[i]))
+        return "GoToEEPose: preferred_joints[" + std::to_string(i) +
+               "] is not finite";
     return std::nullopt;
   }
 
   void start_plan(const Action::Goal &goal, CuroboPlanClient::FeedbackCb on_fb,
                   CuroboPlanClient::DoneCb on_done) override {
     planner_.plan(goal.target.pose, this->start_config(), goal.orientation_hold,
-                  std::move(on_fb), std::move(on_done));
+                  goal.preferred_joints, std::move(on_fb), std::move(on_done));
   }
 };
 

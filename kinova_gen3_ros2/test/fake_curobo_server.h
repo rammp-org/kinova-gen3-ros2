@@ -169,6 +169,12 @@ public:
     std::lock_guard<std::mutex> l(seen_m_);
     return last_hold_;
   }
+  // The last pose goal's preferred_joints. Empty until one arrives, which is
+  // also what a goal with no preference carries.
+  std::vector<double> last_preferred_joints() const {
+    std::lock_guard<std::mutex> l(seen_m_);
+    return last_preferred_joints_;
+  }
   // Still recorded, though no test asserts it: approach_via remains a field
   // on PlanToPose (shelved, see kinova-gen3-ros2#40) and this double should
   // mirror the real message rather than a subset of it.
@@ -211,6 +217,7 @@ private:
   void record_constraints(const PlanToPose::Goal &g) {
     last_hold_ = g.hold;
     last_approach_via_ = g.approach_via;
+    last_preferred_joints_ = g.preferred_joints;
     pose_targets_seen_.push_back(g.target);
     holds_seen_.push_back(g.hold);
   }
@@ -371,5 +378,6 @@ private:
   std::vector<double> last_start_joints_;
   uint8_t last_hold_ = kNoHoldSeen;
   rammp_curobo_interfaces::msg::ApproachVia last_approach_via_;
+  std::vector<double> last_preferred_joints_;
 };
 } // namespace kinova_gen3_ros2::test

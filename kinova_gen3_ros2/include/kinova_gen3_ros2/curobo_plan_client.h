@@ -65,6 +65,14 @@ public:
   void plan(const geometry_msgs::msg::Pose &target,
             const std::vector<double> &start_joints, uint8_t hold,
             FeedbackCb on_fb, DoneCb on_done);
+  // As above, steered towards preferred_joints (GoToEEPose's field of that
+  // name: rad, start_joints order) where several configurations reach the
+  // pose. Passed through unchecked; the caller validates. Empty means no
+  // preference, which is what the two overloads above send.
+  void plan(const geometry_msgs::msg::Pose &target,
+            const std::vector<double> &start_joints, uint8_t hold,
+            const std::vector<double> &preferred_joints, FeedbackCb on_fb,
+            DoneCb on_done);
   void plan_to_joints(const std::vector<double> &target_joints,
                       const std::vector<double> &start_joints, FeedbackCb on_fb,
                       DoneCb on_done);

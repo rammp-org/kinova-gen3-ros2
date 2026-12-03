@@ -122,9 +122,18 @@ void CuroboPlanClient::plan(const geometry_msgs::msg::Pose &target,
 void CuroboPlanClient::plan(const geometry_msgs::msg::Pose &target,
                             const std::vector<double> &start_joints,
                             uint8_t hold, FeedbackCb on_fb, DoneCb on_done) {
+  plan(target, start_joints, hold, {}, std::move(on_fb), std::move(on_done));
+}
+
+void CuroboPlanClient::plan(const geometry_msgs::msg::Pose &target,
+                            const std::vector<double> &start_joints,
+                            uint8_t hold,
+                            const std::vector<double> &preferred_joints,
+                            FeedbackCb on_fb, DoneCb on_done) {
   PlanToPose::Goal goal;
   goal.target = target;
   goal.start_joints = start_joints; // plan from where the arm actually is
+  goal.preferred_joints = preferred_joints;
   try {
     goal.hold = to_planner(hold);
   } catch (const std::invalid_argument &e) {

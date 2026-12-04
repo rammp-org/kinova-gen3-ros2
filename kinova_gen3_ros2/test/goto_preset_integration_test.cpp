@@ -24,13 +24,14 @@ kinova_gen3_ros2::GoToPresetServer::Registry test_registry() {
 }
 
 int send_and_get_code(rclcpp::Node::SharedPtr node, const std::string &preset,
-                      double speed_scale = 1.0) {
+                      double speed_scale = 1.0, uint8_t hold = 0) {
   auto client = rclcpp_action::create_client<GoToPreset>(node, "go_to_preset");
   if (!client->wait_for_action_server(5s))
     return kServerMissing;
   GoToPreset::Goal goal;
   goal.preset_name = preset;
   goal.speed_scale = speed_scale;
+  goal.orientation_hold = hold;
   std::promise<int> code;
   auto fut = code.get_future();
   rclcpp_action::Client<GoToPreset>::SendGoalOptions opts;
@@ -144,6 +145,106 @@ TEST_F(GotoPresetTest, AnUnusableSpeedScaleIsRefused) {
 
   for (double bad : {0.0, 1.5, std::numeric_limits<double>::quiet_NaN()})
     EXPECT_EQ(send_and_get_code(node, "home", bad), kGoalRejected) << bad;
+  EXPECT_FALSE(sup.got_goal);
+}
+
+// HOLD_LEVEL must reach the planner as the planner's own HOLD_LEVEL.
+TEST_F(GotoPresetTest, HoldLevelIsForwardedToThePlanner) {
+  auto node = std::make_shared<rclcpp::Node>("goto_preset_hold_level");
+  kinova_gen3_ros2::test::FakeCuroboServer fake(node, /*succeed=*/true,
+                                                /*n_points=*/3);
+  auto grp = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  kinova_gen3_ros2::CuroboPlanClient planner(node, grp);
+  DummyPort dummy;
+  kinova_gen3_ros2::GoalRouter router(dummy);
+  kinova_gen3_ros2::GoToPresetServer server(
+      node, router, planner, grp, test_registry(),
+      kinova_gen3_ros2::test::kArmJointNames);
+  FakeSupervisor sup(router);
+  server.set_command_sink(&sup);
+  rclcpp::executors::MultiThreadedExecutor ex;
+  ex.add_node(node);
+  SpinThread spin(ex);
+
+  EXPECT_EQ(send_and_get_code(
+                node, "home", 1.0,
+                rammp_arm_interfaces::action::GoToPreset::Goal::HOLD_LEVEL),
+            result_code::kSuccessful);
+  EXPECT_EQ(
+      fake.joint_holds_seen(),
+      std::vector<uint8_t>{
+          rammp_curobo_interfaces::action::PlanToJoints::Goal::HOLD_LEVEL});
+}
+
+TEST_F(GotoPresetTest, HoldNoneIsTheDefault) {
+  auto node = std::make_shared<rclcpp::Node>("goto_preset_hold_none");
+  kinova_gen3_ros2::test::FakeCuroboServer fake(node, /*succeed=*/true,
+                                                /*n_points=*/3);
+  auto grp = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  kinova_gen3_ros2::CuroboPlanClient planner(node, grp);
+  DummyPort dummy;
+  kinova_gen3_ros2::GoalRouter router(dummy);
+  kinova_gen3_ros2::GoToPresetServer server(
+      node, router, planner, grp, test_registry(),
+      kinova_gen3_ros2::test::kArmJointNames);
+  FakeSupervisor sup(router);
+  server.set_command_sink(&sup);
+  rclcpp::executors::MultiThreadedExecutor ex;
+  ex.add_node(node);
+  SpinThread spin(ex);
+
+  EXPECT_EQ(send_and_get_code(
+                node, "home", 1.0,
+                rammp_arm_interfaces::action::GoToPreset::Goal::HOLD_NONE),
+            result_code::kSuccessful);
+  EXPECT_EQ(
+      fake.joint_holds_seen(),
+      std::vector<uint8_t>{
+          rammp_curobo_interfaces::action::PlanToJoints::Goal::HOLD_NONE});
+}
+
+// Neither action defines HOLD_FIXED: 2 is refused before anything is planned.
+TEST_F(GotoPresetTest, HoldTwoIsRejected) {
+  auto node = std::make_shared<rclcpp::Node>("goto_preset_hold_two");
+  kinova_gen3_ros2::test::FakeCuroboServer fake(node, /*succeed=*/true,
+                                                /*n_points=*/3);
+  auto grp = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  kinova_gen3_ros2::CuroboPlanClient planner(node, grp);
+  DummyPort dummy;
+  kinova_gen3_ros2::GoalRouter router(dummy);
+  kinova_gen3_ros2::GoToPresetServer server(
+      node, router, planner, grp, test_registry(),
+      kinova_gen3_ros2::test::kArmJointNames);
+  FakeSupervisor sup(router);
+  server.set_command_sink(&sup);
+  rclcpp::executors::MultiThreadedExecutor ex;
+  ex.add_node(node);
+  SpinThread spin(ex);
+
+  EXPECT_EQ(send_and_get_code(node, "home", 1.0, 2), kGoalRejected);
+  EXPECT_TRUE(fake.joint_holds_seen().empty());
+  EXPECT_FALSE(sup.got_goal);
+}
+
+TEST_F(GotoPresetTest, UnknownHoldIsRejected) {
+  auto node = std::make_shared<rclcpp::Node>("goto_preset_hold_unknown");
+  kinova_gen3_ros2::test::FakeCuroboServer fake(node, /*succeed=*/true,
+                                                /*n_points=*/3);
+  auto grp = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  kinova_gen3_ros2::CuroboPlanClient planner(node, grp);
+  DummyPort dummy;
+  kinova_gen3_ros2::GoalRouter router(dummy);
+  kinova_gen3_ros2::GoToPresetServer server(
+      node, router, planner, grp, test_registry(),
+      kinova_gen3_ros2::test::kArmJointNames);
+  FakeSupervisor sup(router);
+  server.set_command_sink(&sup);
+  rclcpp::executors::MultiThreadedExecutor ex;
+  ex.add_node(node);
+  SpinThread spin(ex);
+
+  EXPECT_EQ(send_and_get_code(node, "home", 1.0, 9), kGoalRejected);
+  EXPECT_TRUE(fake.joint_holds_seen().empty());
   EXPECT_FALSE(sup.got_goal);
 }
 

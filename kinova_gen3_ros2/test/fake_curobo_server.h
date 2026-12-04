@@ -208,6 +208,10 @@ public:
     std::lock_guard<std::mutex> l(seen_m_);
     return holds_seen_;
   }
+  std::vector<uint8_t> joint_holds_seen() const {
+    std::lock_guard<std::mutex> l(seen_m_);
+    return joint_holds_seen_;
+  }
   std::vector<std::vector<double>> joint_targets_seen() const {
     std::lock_guard<std::mutex> l(seen_m_);
     return joint_targets_seen_;
@@ -223,6 +227,7 @@ private:
   }
   void record_constraints(const PlanToJoints::Goal &g) {
     joint_targets_seen_.push_back(g.target_joints);
+    joint_holds_seen_.push_back(g.hold);
   }
   // Shared by both tiers; only the Result type differs. PlanToJoints::Result
   // additionally carries goal_mismatch_rad, which stays at its 0.0 default -
@@ -373,6 +378,7 @@ private:
   std::vector<geometry_msgs::msg::Pose> pose_targets_seen_;
   std::vector<uint8_t> holds_seen_;
   std::vector<std::vector<double>> joint_targets_seen_;
+  std::vector<uint8_t> joint_holds_seen_;
   Blend::Goal last_blend_;
   mutable std::mutex seen_m_;
   std::vector<double> last_start_joints_;

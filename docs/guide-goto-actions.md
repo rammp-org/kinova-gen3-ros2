@@ -171,7 +171,7 @@ arm somewhere the caller did not ask for is worse than refusing.
 
 `go_to_preset` takes `orientation_hold`: `HOLD_NONE` (0, the default) or
 `HOLD_LEVEL` (1). Use `HOLD_LEVEL` when the gripper holds something that must
-not tip, such as a full cup, and you want it taken to a preset like `home`.
+not tip, such as a side-grasped food container, and you want it taken to a preset like `home`.
 `HOLD_FIXED` does not exist here; 2, or any other value, is rejected.
 
 - **It keeps the start's tilt, it does not create level.** A cup held at 45
@@ -180,8 +180,14 @@ not tip, such as a full cup, and you want it taken to a preset like `home`.
   position and arm shape, but the wrist ends rolled to keep the tilt, so joints
   5-7 (and a little of 1-4) differ from the preset's angles.
 - **It can be refused by the planner.** If the grasp cannot reach the preset's
-  shape at that tilt (cup-style grasps are the usual case), planning fails with
-  `PRESET_SHAPE` or `IK_FAIL` in the message and the arm does not move.
+  shape at that tilt, planning fails with `PRESET_SHAPE` or `IK_FAIL` in the
+  message and the arm does not move. `rest` is always refused for held carries
+  (its shape is not reachable at a held tilt). Other planning failures
+  (constraint violation, joint-limit margin) can still arrive as with any plan.
+- **Deploy order.** An older arm node or planner ignores the field, so a
+  `HOLD_LEVEL` goal sent to one would move unheld. Update the arm node and the
+  planner (the releases that add `GoToPreset.orientation_hold` /
+  `PlanToJoints.hold`) before any caller sends `HOLD_LEVEL`.
 
 ## Results and feedback
 

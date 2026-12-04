@@ -8,6 +8,10 @@
   refused. Needs rammp-interfaces-ros2 v2.3.0 (via `rammp-base:2.4.0-jp6`) and
   RAMMP-CuRobo v2.1.0, the pins above.
   *Do:* nothing; a goal without the field behaves as before.
+- `GoToPreset` serves `orientation_hold` (`HOLD_LEVEL`): the arm carries a held object to the
+  preset keeping its tilt, forwarded to RAMMP-CuRobo's `PlanToJoints.hold`. Needs
+  rammp-interfaces-ros2 v2.3.0 (via `rammp-base:2.4.0-jp6`) and RAMMP-CuRobo v2.1.0, the
+  pins above. *Do:* nothing; a goal without the field behaves as before.
 - New package `kinova_gen3_panel`: a web page and rclpy node (`arm_panel`) for testing the
   arm through the arm node, with jogging, planned moves, an e-stop and live data. It has
   no authentication and binds all interfaces by default; see `docs/panel.md`.

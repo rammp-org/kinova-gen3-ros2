@@ -1,7 +1,7 @@
 # GoToPreset HOLD_LEVEL — carry a held object to a preset without tipping it (design)
 
 **Date:** 2026-12-04
-**Status:** Design. Approach approved by the user in conversation; this document awaits their review.
+**Status:** Approved 2026-12-04, implemented.
 **Repos:** `rammp-interfaces-ros2` (`GoToPreset.action`), `RAMMP-CuRobo` (`PlanToJoints.action`, the planner),
 `kinova-gen3-ros2` (this repo: `GoToPresetServer`, `CuroboPlanClient`). Builds on RAMMP-CuRobo#83
 (`preferred_joints`, closes RAMMP-CuRobo#81).
@@ -140,8 +140,9 @@ call): move the override from instance-attribute shadowing to a `MotionGen` subc
 - `GoToPresetServer::validate`: accept `HOLD_NONE` and `HOLD_LEVEL`; refuse anything else with the
   value and the accepted ones (as `GoToEEPoseServer` does).
 - `GoToPresetServer::start_plan`: pass `goal.orientation_hold` to `plan_to_joints`.
-- `CuroboPlanClient::plan_to_joints(target, start, hold, on_fb, on_done)`: set `goal.hold` via the
-  existing `to_planner()` mapping (which already refuses unknown values).
+- `CuroboPlanClient::plan_to_joints(target, start, hold, on_fb, on_done)`: set `goal.hold` via a separate
+  `to_planner_joints()` (`to_planner()` maps `HOLD_FIXED`, which `PlanToJoints` lacks; this one
+  refuses it and unknown values).
 - Nothing gates on `goal_mismatch_rad` or compares final joints to the preset
   (`planned_move_server.h`), so a held move that ends with a rolled wrist executes and settles as
   any other. Verified 2026-12-04.
@@ -149,8 +150,9 @@ call): move the override from instance-attribute shadowing to a `MotionGen` subc
 
 ### Release order
 
-interfaces → #83 merged (with its doc change) → planner change → node. Same branch name in all three
-repos so node CI pairs them.
+interfaces → #83 merged (with its doc change) → planner change → node. Node CI pairs same-named branches
+for the interfaces and driver repos only. `rammp_curobo_interfaces` comes from the
+`kinova_gen3.repos` pin, so the node merges only after a RAMMP-CuRobo release and a pin bump.
 
 ## Testing
 
@@ -162,6 +164,8 @@ repos so node CI pairs them.
   `preferred_exact` ends within 1 deg of the preferred configuration where plain `preferred` does not
   (one of the validation starts as a fixture); a start whose tilt makes the preset's position
   unreachable fails `IK_FAIL`, one that needs another shape fails `PRESET_SHAPE`.
+  Deviation: GPU unit tests for `IK_FAIL` / `PRESET_SHAPE` were not added (no robust natural
+  start); the CPU tests and the end-to-end run cover them.
 - **Node:** `goto_preset_integration_test` — hold forwarded to the fake planner; HOLD_FIXED and
   unknown values rejected at acceptance; HOLD_NONE goal identical to today's.
 - **On the arm (attended):** gen_1_5, grab the container, `GoToPreset home HOLD_LEVEL`; video plus

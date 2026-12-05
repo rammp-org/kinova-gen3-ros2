@@ -181,8 +181,8 @@ not tip, such as a side-grasped food container, and you want it taken to a prese
   5-7 (and a little of 1-4) differ from the preset's angles.
 - **It can be refused by the planner.** If the grasp cannot reach the preset's
   shape at that tilt, planning fails with `PRESET_SHAPE` or `IK_FAIL` in the
-  message and the arm does not move. `rest` is always refused for held carries
-  (its shape is not reachable at a held tilt). Other planning failures
+  message and the arm does not move. The stock `rest` is refused for held
+  carries (its shape is not reachable at a held tilt). Other planning failures
   (constraint violation, joint-limit margin) can still arrive as with any plan.
 - **Deploy order.** An older arm node or planner ignores the field, so a
   `HOLD_LEVEL` goal sent to one would move unheld. Update the arm node and the

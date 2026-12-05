@@ -174,9 +174,20 @@ TEST_F(GotoPresetTest, HoldLevelIsForwardedToThePlanner) {
       fake.joint_holds_seen(),
       std::vector<uint8_t>{
           rammp_curobo_interfaces::action::PlanToJoints::Goal::HOLD_LEVEL});
+  // The planner's trajectory is executed as planned: a held move ends where
+  // the planner says (the fake: start 0 + 0.02 rad), not at the preset.
+  ASSERT_TRUE(sup.got_goal);
+  ASSERT_FALSE(sup.last_goal.trajectory.points.empty());
+  EXPECT_LT((sup.last_goal.trajectory.points.back().q -
+             kinova::JointVec::Constant(0.02))
+                .cwiseAbs()
+                .maxCoeff(),
+            1e-9);
 }
 
 TEST_F(GotoPresetTest, HoldNoneIsTheDefault) {
+  // A caller that never sets the field sends HOLD_NONE.
+  EXPECT_EQ(GoToPreset::Goal().orientation_hold, GoToPreset::Goal::HOLD_NONE);
   auto node = std::make_shared<rclcpp::Node>("goto_preset_hold_none");
   kinova_gen3_ros2::test::FakeCuroboServer fake(node, /*succeed=*/true,
                                                 /*n_points=*/3);

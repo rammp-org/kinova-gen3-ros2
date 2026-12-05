@@ -40,11 +40,12 @@ repositories:
   RAMMP-CuRobo:
     type: git
     url: https://github.com/rammp-org/RAMMP-CuRobo.git
-    # v2.0.0: plans in arm_mount with arm_ joint names (#38) and carries the
-    # Blend action GoToEEPoses / GoToJointConfigs compile against (#48). Goes
-    # together with rammp-interfaces-ros2 v2.3.0, which arrives via the
-    # rammp-base 2.4.0-jp6 image -- see the Dockerfile FROM.
-    version: v2.0.0
+    # v2.1.0: PlanToPose.preferred_joints (#83) and PlanToJoints.hold (#84),
+    # appended with defaults meaning today's behaviour; still plans in arm_mount
+    # with arm_ joint names and carries the Blend action. Goes together with
+    # rammp-interfaces-ros2 v2.3.0, which arrives via the rammp-base 2.4.0-jp6
+    # image -- see the Dockerfile FROM.
+    version: v2.1.0
     # Only rammp_curobo_interfaces is a build dep (dependency-free IDL, no GPU stack).
     # Builds must scope colcon with --packages-up-to kinova_gen3_ros2 so the GPU
     # packages are skipped.

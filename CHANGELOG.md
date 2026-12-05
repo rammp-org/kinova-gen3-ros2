@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `/go_to_ee_pose` takes `preferred_joints` (#92): the arm configuration a pose goal
+  should end near, forwarded to RAMMP-CuRobo's `PlanToPose.preferred_joints`. Empty
+  means today's behaviour; a length other than 0 or 7, or a non-finite value, is
+  refused. Needs rammp-interfaces-ros2 v2.3.0 (via `rammp-base:2.4.0-jp6`) and
+  RAMMP-CuRobo v2.1.0, the pins above.
+  *Do:* nothing; a goal without the field behaves as before.
 - New package `kinova_gen3_panel`: a web page and rclpy node (`arm_panel`) for testing the
   arm through the arm node, with jogging, planned moves, an e-stop and live data. It has
   no authentication and binds all interfaces by default; see `docs/panel.md`.
@@ -10,6 +16,9 @@
   this node does not use; 2.3.0 appends `GoToEEPose.preferred_joints` and
   `GoToPreset.orientation_hold`, which this node does not read yet (#93, #94). The
   base's Cyclone config is unchanged.
+- `kinova_gen3.repos` pins RAMMP-CuRobo `v2.1.0` (was `v2.0.0`). Its
+  `rammp_curobo_interfaces` appends `PlanToPose.preferred_joints` and
+  `PlanToJoints.hold`, which this node does not send yet (#93, #94).
 
 ## 2.1.0 — 2026-11-16
 

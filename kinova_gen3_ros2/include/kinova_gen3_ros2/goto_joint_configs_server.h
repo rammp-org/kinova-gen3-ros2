@@ -74,8 +74,10 @@ protected:
                   CuroboPlanClient::FeedbackCb fb,
                   CuroboPlanClient::DoneCb done) {
           const auto &q = g->targets[k].target_joints;
-          planner_.plan_to_joints(std::vector<double>(q.begin(), q.end()),
-                                  start, std::move(fb), std::move(done));
+          planner_.plan_to_joints(
+              std::vector<double>(q.begin(), q.end()), start,
+              CuroboPlanClient::PlanToJoints::Goal::HOLD_NONE, std::move(fb),
+              std::move(done));
         },
         // No holds: these legs are planned in joint space, as GoToJointConfig.
         [this, radii, scales](

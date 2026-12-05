@@ -32,22 +32,31 @@ public:
 
 protected:
   std::optional<std::string> validate(const Action::Goal &goal) override {
-    // speed_scale is the only new field this action carries. orientation_hold
-    // is deliberately absent: this plans in joint space, where holding a tool
-    // orientation has no meaning.
     if (auto why = speed_scale_rejection(goal.speed_scale))
       return "GoToPreset: " + *why;
     if (!registry_.count(
             goal.preset_name)) // fail loud; never fall back to a default pose
       return "GoToPreset: unknown preset '" + goal.preset_name + "'";
+    // HOLD_FIXED does not exist here (nor in the planner's joint-space goal),
+    // so 2 is refused like any other unknown value, before anything is planned.
+    switch (goal.orientation_hold) {
+    case Action::Goal::HOLD_NONE:
+    case Action::Goal::HOLD_LEVEL:
+      break;
+    default:
+      return "GoToPreset: unknown orientation_hold " +
+             std::to_string(goal.orientation_hold) +
+             " (expected HOLD_NONE=" + std::to_string(Action::Goal::HOLD_NONE) +
+             " or HOLD_LEVEL=" + std::to_string(Action::Goal::HOLD_LEVEL) + ")";
+    }
     return std::nullopt;
   }
 
   void start_plan(const Action::Goal &goal, CuroboPlanClient::FeedbackCb on_fb,
                   CuroboPlanClient::DoneCb on_done) override {
     planner_.plan_to_joints(registry_.at(goal.preset_name),
-                            this->start_config(), std::move(on_fb),
-                            std::move(on_done));
+                            this->start_config(), goal.orientation_hold,
+                            std::move(on_fb), std::move(on_done));
   }
 
 private:

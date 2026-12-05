@@ -150,7 +150,8 @@ TEST_F(CuroboClientTest, PlanToJointsSuccessReturnsTrajectory) {
   std::promise<CuroboPlanClient::Outcome> p;
   auto f = p.get_future();
   client.plan_to_joints(
-      kTargetJoints, kStartJoints, nullptr,
+      kTargetJoints, kStartJoints,
+      CuroboPlanClient::PlanToJoints::Goal::HOLD_NONE, nullptr,
       [&](CuroboPlanClient::Outcome o) { p.set_value(std::move(o)); });
   ASSERT_EQ(f.wait_for(5s), std::future_status::ready);
   auto o = f.get();
@@ -172,7 +173,8 @@ TEST_F(CuroboClientTest, PlanToJointsAbortReturnsFailure) {
   std::promise<CuroboPlanClient::Outcome> p;
   auto f = p.get_future();
   client.plan_to_joints(
-      kTargetJoints, kStartJoints, nullptr,
+      kTargetJoints, kStartJoints,
+      CuroboPlanClient::PlanToJoints::Goal::HOLD_NONE, nullptr,
       [&](CuroboPlanClient::Outcome o) { p.set_value(std::move(o)); });
   ASSERT_EQ(f.wait_for(5s), std::future_status::ready);
   auto o = f.get();
@@ -195,12 +197,36 @@ TEST_F(CuroboClientTest, PlanToJointsRejectedReturnsFailure) {
   std::promise<CuroboPlanClient::Outcome> p;
   auto f = p.get_future();
   client.plan_to_joints(
-      kTargetJoints, kStartJoints, nullptr,
+      kTargetJoints, kStartJoints,
+      CuroboPlanClient::PlanToJoints::Goal::HOLD_NONE, nullptr,
       [&](CuroboPlanClient::Outcome o) { p.set_value(std::move(o)); });
   ASSERT_EQ(f.wait_for(5s), std::future_status::ready);
   auto o = f.get();
   EXPECT_FALSE(o.ok);
   EXPECT_FALSE(o.message.empty());
+}
+
+TEST_F(CuroboClientTest, PlanToJointsForwardsTheHold) {
+  using Arm = rammp_arm_interfaces::action::GoToPreset::Goal;
+  using Planner = CuroboPlanClient::PlanToJoints::Goal;
+  auto node = std::make_shared<rclcpp::Node>("curobo_joints_hold");
+  kinova_gen3_ros2::test::FakeCuroboServer fake(node, /*succeed=*/true,
+                                                /*n_points=*/3);
+  auto grp = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  CuroboPlanClient client(node, grp);
+
+  rclcpp::executors::MultiThreadedExecutor ex;
+  ex.add_node(node);
+  SpinThread spin(ex);
+
+  std::promise<CuroboPlanClient::Outcome> p;
+  auto f = p.get_future();
+  client.plan_to_joints(
+      kTargetJoints, kStartJoints, Arm::HOLD_LEVEL, nullptr,
+      [&](CuroboPlanClient::Outcome o) { p.set_value(std::move(o)); });
+  ASSERT_EQ(f.wait_for(5s), std::future_status::ready);
+  EXPECT_TRUE(f.get().ok);
+  EXPECT_EQ(fake.joint_holds_seen(), std::vector<uint8_t>{Planner::HOLD_LEVEL});
 }
 
 TEST_F(CuroboClientTest, PlanToJointsServerUnavailableReturnsFailure) {
@@ -218,7 +244,8 @@ TEST_F(CuroboClientTest, PlanToJointsServerUnavailableReturnsFailure) {
   std::promise<CuroboPlanClient::Outcome> p;
   auto f = p.get_future();
   client.plan_to_joints(
-      kTargetJoints, kStartJoints, nullptr,
+      kTargetJoints, kStartJoints,
+      CuroboPlanClient::PlanToJoints::Goal::HOLD_NONE, nullptr,
       [&](CuroboPlanClient::Outcome o) { p.set_value(std::move(o)); });
   ASSERT_EQ(f.wait_for(5s), std::future_status::ready);
   auto o = f.get();
@@ -232,6 +259,7 @@ namespace {
 // exactly one goal reached the fake, so `hold` is what was actually sent.
 struct Seen {
   uint8_t hold;
+  std::vector<double> preferred_joints;
 };
 template <typename PlanFn> Seen run_plan(const char *name, PlanFn call) {
   auto node = std::make_shared<rclcpp::Node>(name);
@@ -248,11 +276,11 @@ template <typename PlanFn> Seen run_plan(const char *name, PlanFn call) {
   // block the whole binary on get() until the CI timeout.
   if (f.wait_for(5s) != std::future_status::ready) {
     ADD_FAILURE() << name << ": on_done never fired";
-    return {fake.last_hold()};
+    return {fake.last_hold(), fake.last_preferred_joints()};
   }
   EXPECT_TRUE(f.get().ok);
   EXPECT_EQ(fake.pose_goals_received(), 1);
-  return {fake.last_hold()};
+  return {fake.last_hold(), fake.last_preferred_joints()};
 }
 } // namespace
 
@@ -330,6 +358,32 @@ TEST_F(CuroboClientTest, TheShortPlanOverloadSendsNoHold) {
       });
   EXPECT_EQ(seen.hold,
             rammp_curobo_interfaces::action::PlanToPose::Goal::HOLD_NONE);
+  EXPECT_TRUE(seen.preferred_joints.empty());
+}
+
+TEST_F(CuroboClientTest, PreferredJointsReachThePlannerWithTheHold) {
+  using Arm = rammp_arm_interfaces::action::GoToEEPose::Goal;
+  const std::vector<double> pref{0.47, 0.26, 3.12, -2.27, 0.0, 0.96, 1.57};
+  const auto seen =
+      run_plan("preferred_test", [&](CuroboPlanClient &c, auto done) {
+        c.plan(geometry_msgs::msg::Pose{}, kStartJoints, Arm::HOLD_LEVEL, pref,
+               nullptr, done);
+      });
+  EXPECT_EQ(seen.preferred_joints, pref);
+  EXPECT_EQ(seen.hold,
+            rammp_curobo_interfaces::action::PlanToPose::Goal::HOLD_LEVEL);
+}
+
+TEST_F(CuroboClientTest, TheHoldOverloadSendsNoPreference) {
+  // Every caller that predates preferred_joints (GoToEEPoses among them) must
+  // reach the planner exactly as before: with an empty preference.
+  using Arm = rammp_arm_interfaces::action::GoToEEPose::Goal;
+  const auto seen =
+      run_plan("no_preference_test", [&](CuroboPlanClient &c, auto done) {
+        c.plan(geometry_msgs::msg::Pose{}, kStartJoints, Arm::HOLD_FIXED,
+               nullptr, done);
+      });
+  EXPECT_TRUE(seen.preferred_joints.empty());
 }
 
 namespace {

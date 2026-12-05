@@ -167,6 +167,28 @@ padded, and `go_to_preset` then rejects that name. An unknown name is rejected
 outright — a preset never falls back to a default, because silently moving the
 arm somewhere the caller did not ask for is worse than refusing.
 
+## Carrying a held object to a preset
+
+`go_to_preset` takes `orientation_hold`: `HOLD_NONE` (0, the default) or
+`HOLD_LEVEL` (1). Use `HOLD_LEVEL` when the gripper holds something that must
+not tip, such as a side-grasped food container, and you want it taken to a preset like `home`.
+`HOLD_FIXED` does not exist here; 2, or any other value, is rejected.
+
+- **It keeps the start's tilt, it does not create level.** A cup held at 45
+  degrees arrives at 45 degrees.
+- **The final joints are not the preset's.** The tool goes to the preset's
+  position and arm shape, but the wrist ends rolled to keep the tilt, so joints
+  5-7 (and a little of 1-4) differ from the preset's angles.
+- **It can be refused by the planner.** If the grasp cannot reach the preset's
+  shape at that tilt, planning fails with `PRESET_SHAPE` or `IK_FAIL` in the
+  message and the arm does not move. The stock `rest` is refused for held
+  carries (its shape is not reachable at a held tilt). Other planning failures
+  (constraint violation, joint-limit margin) can still arrive as with any plan.
+- **Deploy order.** An older arm node or planner ignores the field, so a
+  `HOLD_LEVEL` goal sent to one would move unheld. Update the arm node and the
+  planner (the releases that add `GoToPreset.orientation_hold` /
+  `PlanToJoints.hold`) before any caller sends `HOLD_LEVEL`.
+
 ## Results and feedback
 
 Feedback arrives in two phases: `planning` (with cuRobo's `planner_state`
@@ -204,7 +226,7 @@ small delta) to exercise the success path.
 | -------------------------- | :-----------: | :----------------: |
 | `go_to_ee_pose`            |      yes      |        yes         |
 | `go_to_joint_config`       |      yes      |         no         |
-| `go_to_preset`             |      yes      |         no         |
+| `go_to_preset`             |      yes      | yes (`HOLD_LEVEL`) |
 | `go_to_ee_poses`           |  per target   |     per target     |
 | `go_to_joint_configs`      |  per target   |         no         |
 | `execute_joint_trajectory` |      yes      |         no         |
@@ -213,9 +235,9 @@ small delta) to exercise the success path.
 trajectory slower, by dilating the driver's executor clock. Out of range is
 refused, not clamped.
 
-**Joint-space goals carry speed only.** `GoToJointConfig` and `GoToPreset` plan
-in joint space, where holding a tool orientation has no meaning, so they have no
-`orientation_hold`. The absence is deliberate.
+**`GoToJointConfig` carries speed only.** It plans in joint space, where holding
+a tool orientation has no meaning, so it has no `orientation_hold`. The absence
+is deliberate. `GoToPreset` is the exception, below.
 
 For `go_to_ee_pose`, both fields default to off. Three rules a caller will
 otherwise meet as a confusing failure (full detail in the

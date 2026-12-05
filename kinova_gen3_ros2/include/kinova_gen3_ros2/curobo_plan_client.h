@@ -10,6 +10,7 @@
 #include "geometry_msgs/msg/quaternion.hpp"
 #include "trajectory_msgs/msg/joint_trajectory.hpp"
 #include "rammp_arm_interfaces/action/go_to_ee_pose.hpp"
+#include "rammp_arm_interfaces/action/go_to_preset.hpp"
 #include "rammp_curobo_interfaces/action/blend.hpp"
 #include "rammp_curobo_interfaces/action/plan_to_joints.hpp"
 #include "rammp_curobo_interfaces/action/plan_to_pose.hpp"
@@ -65,9 +66,19 @@ public:
   void plan(const geometry_msgs::msg::Pose &target,
             const std::vector<double> &start_joints, uint8_t hold,
             FeedbackCb on_fb, DoneCb on_done);
+  // As above, steered towards preferred_joints (GoToEEPose's field of that
+  // name: rad, start_joints order) where several configurations reach the
+  // pose. Passed through unchecked; the caller validates. Empty means no
+  // preference, which is what the two overloads above send.
+  void plan(const geometry_msgs::msg::Pose &target,
+            const std::vector<double> &start_joints, uint8_t hold,
+            const std::vector<double> &preferred_joints, FeedbackCb on_fb,
+            DoneCb on_done);
+  // hold is one of GoToPreset::Goal::HOLD_* (HOLD_NONE or HOLD_LEVEL); the
+  // planner's equivalent is chosen here, as for plan().
   void plan_to_joints(const std::vector<double> &target_joints,
-                      const std::vector<double> &start_joints, FeedbackCb on_fb,
-                      DoneCb on_done);
+                      const std::vector<double> &start_joints, uint8_t hold,
+                      FeedbackCb on_fb, DoneCb on_done);
   // Blends legs this planner returned into ONE trajectory that passes each
   // junction still moving where its blend_radius allows. Each leg must start
   // where the one before it ends (its last point) and run rest to rest.

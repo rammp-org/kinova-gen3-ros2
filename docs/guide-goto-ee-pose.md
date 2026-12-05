@@ -180,13 +180,29 @@ An unknown mode is **refused**, never treated as `HOLD_NONE` — running an
 unconstrained move for a caller who asked for a held one would look like
 success.
 
-**Refusals carry no payload.** `validate()` rejects a bad `speed_scale` or an
-unknown hold mode, and the client receives a bare ROS action rejection with the
+**Refusals carry no payload.** `validate()` rejects a bad `speed_scale`, an
+unknown hold mode or an unusable `preferred_joints` (below), and the client receives a bare ROS action rejection with the
 reason logged on the server only (tracked as `kinova-gen3-ros2#39`). A hold the
 planner refuses is different, whichever of the three checks fails: the goal
 is accepted and then settles `PLANNING_FAILED (-7)` with the planner's reason —
 including the measured deviation and the limit — in `error_string`, which the
 client does see.
+
+## Preferred joints
+
+A 7-DOF arm reaches most poses in more than one configuration, so with nothing
+else to go on a pose goal can end on an elbow branch the caller did not expect.
+On gen_1_5 a `HOLD_LEVEL` move to home's tool pose once ended with joint 1 at 70
+deg and joint 3 at -123 deg, against home's 27 and 179. `preferred_joints`
+(`float64[]`, rad, `target_joints` order) names the configuration the move
+should end near. The node forwards it unchanged to RAMMP-CuRobo's
+`PlanToPose.preferred_joints`, which uses it as the goal IK's null-space target
+and first seed.
+
+It is a nudge, not a guarantee: the move still ends at the goal's pose, and the
+end configuration is not checked against the preference. Empty, the default,
+sends the planner no preference, which is today's behaviour. A length other
+than 0 or 7, or a non-finite value, is refused.
 
 ## Safety
 

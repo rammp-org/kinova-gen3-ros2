@@ -22,7 +22,7 @@
 # Layer order is deliberate: the slow, rarely-changing steps (pip, vcs import,
 # rosdep) come first, so editing node source only re-runs colcon.
 
-FROM ghcr.io/rammp-org/rammp-base:2.2.0-jp6
+FROM ghcr.io/rammp-org/rammp-base:2.4.0-jp6
 
 SHELL ["/bin/bash", "-c"]
 
@@ -86,6 +86,8 @@ COPY kinova_gen3_ros2/package.xml       src/kinova_gen3_ros2/kinova_gen3_ros2/pa
 # The description too: arm_state_publisher runs from THIS image and renders the
 # model at launch, so xacro and the upstream descriptions are run-time deps.
 COPY kinova_gen3_description/package.xml src/kinova_gen3_ros2/kinova_gen3_description/package.xml
+# The arm control panel (pure Python): its run-time deps come from the same rosdep pass.
+COPY kinova_gen3_panel/package.xml      src/kinova_gen3_ros2/kinova_gen3_panel/package.xml
 RUN source /opt/ros/humble/setup.bash && \
     source /ros2_ws/install/setup.bash && \
     apt-get update && \
@@ -150,7 +152,7 @@ RUN source /opt/ros/humble/setup.bash && \
     source /ros2_ws/install/setup.bash && \
     export CMAKE_PREFIX_PATH="${CMEEL_PREFIX}:${CMAKE_PREFIX_PATH:-}" && \
     colcon build --symlink-install --event-handlers console_direct+ \
-      --packages-up-to kinova_gen3_ros2 kinova_gen3_description \
+      --packages-up-to kinova_gen3_ros2 kinova_gen3_description kinova_gen3_panel \
       --cmake-args -DCMAKE_BUILD_TYPE=Release \
         "-DKINOVA_ENABLE_KORTEX=${KINOVA_ENABLE_KORTEX}" \
         "-DKORTEX_HW_DIR=/opt/kortex/${KORTEX_SDK_DIR}" && \

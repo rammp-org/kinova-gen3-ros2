@@ -1,0 +1,36 @@
+# The arm control panel: a web page and one WebSocket for jogging and checking the arm.
+#
+# A fourth container of this module, same image as the driver, started by hand
+# next to a running stack (no profile should select it). It talks only to the arm
+# node, over ROS, and serves http://<machine>:${KINOVA_PANEL_PORT:-8090}/ on
+# every interface with no auth (docs/panel.md, "The port is open"). It takes
+# control of the arm on the first command it sends, and its e-stop publishes
+# /estop as source arm_panel. Defined in deploy/compose.yaml for the port: it is
+# the only path sheppy interpolates ${VAR} on, and a params file cannot follow a
+# `ros2 launch` command.
+id: kinova_gen3_panel
+tier: experimental
+kind: docker
+compose:
+  file: deploy/compose.yaml
+  service: arm_panel
+# Its service and action calls (/acquire_control, /open_stream, /go_to_* ...)
+# are not expressible here: the schema has publishes/subscribes only.
+publishes:
+  - /estop
+  - /setpoint/joint_velocity
+  - /setpoint/twist
+  - /setpoint/gripper
+subscribes:
+  # /joint_states, /ee_state, /gripper_state and /diagnostics only while a page
+  # is open.
+  - /joint_states
+  - /ee_state
+  - /control_status
+  - /stream_status
+  - /gripper_state
+  - /diagnostics
+  - /arm/robot_description
+  - /estop
+  # Optional: cuRobo's collision overlay, drawn when published.
+  - /rammp_curobo/collision_model

@@ -43,8 +43,9 @@ protected:
                   CuroboPlanClient::DoneCb on_done) override {
     planner_.plan_to_joints(std::vector<double>(goal.target_joints.begin(),
                                                 goal.target_joints.end()),
-                            this->start_config(), std::move(on_fb),
-                            std::move(on_done));
+                            this->start_config(),
+                            CuroboPlanClient::PlanToJoints::Goal::HOLD_NONE,
+                            std::move(on_fb), std::move(on_done));
   }
 };
 

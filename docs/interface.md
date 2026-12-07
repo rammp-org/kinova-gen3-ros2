@@ -215,7 +215,10 @@ already on `default` it does nothing. The message carries no token and the reset
 **not token-gated**: any node may publish it, it applies under
 `arbitration_mode:=enforced` and while e-stopped, and it replaces whatever the owner
 set, `sensitive` included. A client that needs its thresholds across a `/reset` sets
-them again afterwards. Nothing replays or acknowledges a `/reset`: an arm node
+them again afterwards. A `/reset` takes effect when the arm node handles it, and
+nothing orders that against `/set_contact_thresholds`: the reset published after one
+action can be handled after the next action has set its own thresholds, and drops
+them. Nothing replays or acknowledges a `/reset`: an arm node
 that has not yet discovered the orchestrator when it publishes its start-up message
 misses that one, and the next comes after the next execution. Whether this stays ungated is
 [#101](https://github.com/rammp-org/kinova-gen3-ros2/issues/101).

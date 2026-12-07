@@ -51,9 +51,9 @@ struct Rig {
   std::unique_ptr<SpinThread> spin; // last: stops before anything it spins
 
   explicit Rig(const std::string &name, std::string detection = "enforce",
-               bool debug_topic = false) {
+               bool debug_topic = false, rclcpp::NodeOptions options = {}) {
     token = arb.grant("contact_server_test").token;
-    node = std::make_shared<rclcpp::Node>(name);
+    node = std::make_shared<rclcpp::Node>(name, options);
     client_node = std::make_shared<rclcpp::Node>(name + "_client");
     server = std::make_unique<ContactServer>(
         node, arb, sink, std::move(detection), debug_topic, kArmJoints);
@@ -103,6 +103,12 @@ struct Rig {
   }
   kinova::interface::ContactProfile profile() {
     return sink.on_query_contact().profile;
+  }
+  // The sink has been asked for the contact state `n` times.
+  bool wait_for_queries(std::size_t n) {
+    for (int i = 0; i < 250 && sink.query_count() < n; ++i)
+      std::this_thread::sleep_for(20ms);
+    return sink.query_count() >= n;
   }
 };
 
@@ -258,21 +264,19 @@ TEST_F(ContactServerTest, ResetReturnsThresholdsToDefault) {
             to_std(r.sink.profiles.normal));
 }
 
-// Already on the default profile: /reset sets nothing. The first reset here
-// finds the default profile; the second undoes a custom set. Exactly two sets
-// reach the sink, the custom one and one reset's, whichever order the first
-// reset and the service call are handled in. A handler that set on every
-// message would make it three.
+// Already on the default profile: /reset sets nothing. A reset starts by
+// asking the sink which profile is on, and the subscription runs one callback
+// at a time, so once the sink has been asked twice the first reset has run to
+// its end. Diagnostics, the only other thing that asks, is slowed to a stop.
 TEST_F(ContactServerTest, ResetOnDefaultProfileSetsNothing) {
-  Rig r("contact_reset_default");
+  Rig r("contact_reset_default", "enforce", /*debug_topic=*/false,
+        rclcpp::NodeOptions().parameter_overrides(
+            {{"diagnostic_updater.period", 3600.0}}));
+  ASSERT_EQ(r.sink.query_count(), 0u);
   ASSERT_TRUE(r.publish_reset()) << "nothing subscribes to /reset";
-  const auto res =
-      r.call(Srv::Request::PROFILE_CUSTOM, {10, 10, 8, 8, 3, 3, 3});
-  ASSERT_TRUE(res);
-  ASSERT_TRUE(res->accepted) << res->message;
   ASSERT_TRUE(r.publish_reset());
-  EXPECT_TRUE(r.wait_for_default());
-  EXPECT_EQ(r.sink.set_count(), 2u);
+  ASSERT_TRUE(r.wait_for_queries(2)) << "the resets were not handled";
+  EXPECT_EQ(r.sink.set_count(), 0u);
 }
 
 // With detection off there are no thresholds to reset: no /reset subscription.

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <chrono>
+#include <cmath>
 #include <future>
 #include <limits>
 #include <memory>
@@ -566,12 +567,13 @@ struct Rig {
   FakeSupervisor sup;
   rclcpp::executors::MultiThreadedExecutor ex;
   std::unique_ptr<SpinThread> spin;
-  explicit Rig(const std::string &name)
+  explicit Rig(const std::string &name,
+               kinova_gen3_ros2::GoToEEPoseServer::ToolPoseFn tool_pose = {})
       : node(std::make_shared<rclcpp::Node>(name)), fake(node, true, 3),
         grp(node->create_callback_group(rclcpp::CallbackGroupType::Reentrant)),
         planner(node, grp), router(dummy),
         server(node, router, planner, grp,
-               kinova_gen3_ros2::test::kArmJointNames),
+               kinova_gen3_ros2::test::kArmJointNames, std::move(tool_pose)),
         sup(router) {
     server.set_command_sink(&sup);
     ex.add_node(node);
@@ -725,4 +727,64 @@ TEST_F(GotoServerTest, APlanInArmMountExecutes) {
 
   ex.cancel();
   spin.join();
+}
+
+namespace {
+// Where the node's kinematics put the tool, whatever the joints: 0.4 m out,
+// 0.3 m up, rolled 90 deg about x.
+kinova::Pose tool_at_test_pose(const std::vector<double> &) {
+  kinova::Pose p;
+  p.p = Eigen::Vector3d(0.4, 0.0, 0.3);
+  p.R = Eigen::Quaterniond(std::sqrt(0.5), std::sqrt(0.5), 0.0, 0.0); // wxyz
+  return p;
+}
+// A goal for that pose, with the tool rolled `extra_roll` further about x.
+GoToEEPose::Goal goal_at_test_pose(double extra_roll = 0.0) {
+  auto g = base_goal();
+  g.target.pose.position.x = 0.4;
+  g.target.pose.position.z = 0.3;
+  g.target.pose.orientation.w = std::cos(M_PI / 4 + extra_roll / 2);
+  g.target.pose.orientation.x = std::sin(M_PI / 4 + extra_roll / 2);
+  return g;
+}
+} // namespace
+
+// #98: asked for the pose its tool is already at, the arm is held, not
+// planned. The goal is a millimetre off and names the orientation by the
+// other quaternion of the pair (q and -q are one rotation).
+TEST_F(GotoServerTest, AlreadyAtThePoseIsHeldNotPlanned) {
+  Rig r("goto_it_there", tool_at_test_pose);
+  r.sup.q_meas << 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7;
+  auto goal = goal_at_test_pose();
+  goal.target.pose.position.x += 0.001;
+  goal.target.pose.orientation.w *= -1.0;
+  goal.target.pose.orientation.x *= -1.0;
+
+  EXPECT_EQ(send_goal(r.node, goal), result_code::kSuccessful);
+  EXPECT_TRUE(r.fake.pose_targets_seen().empty()); // the planner was not asked
+  // The supervisor is handed a hold at the measured configuration.
+  ASSERT_TRUE(r.sup.got_goal);
+  ASSERT_EQ(r.sup.last_goal.trajectory.points.size(), 1u);
+  EXPECT_EQ(r.sup.last_goal.trajectory.points[0].q, r.sup.q_meas);
+}
+
+// 5 mm away is a move, and is planned.
+TEST_F(GotoServerTest, APoseAFewMillimetresAwayIsStillPlanned) {
+  Rig r("goto_it_near_pos", tool_at_test_pose);
+  auto goal = goal_at_test_pose();
+  goal.target.pose.position.z += 0.005;
+
+  EXPECT_EQ(send_goal(r.node, goal), result_code::kSuccessful);
+  EXPECT_EQ(r.fake.pose_targets_seen().size(), 1u);
+  EXPECT_EQ(r.sup.last_goal.trajectory.points.size(), 3u);
+}
+
+// So is the same position with the tool 0.05 rad (2.9 deg) further round.
+TEST_F(GotoServerTest, APoseTurnedAFewDegreesIsStillPlanned) {
+  Rig r("goto_it_near_rot", tool_at_test_pose);
+
+  EXPECT_EQ(send_goal(r.node, goal_at_test_pose(/*extra_roll=*/0.05)),
+            result_code::kSuccessful);
+  EXPECT_EQ(r.fake.pose_targets_seen().size(), 1u);
+  EXPECT_EQ(r.sup.last_goal.trajectory.points.size(), 3u);
 }

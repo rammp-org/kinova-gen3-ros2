@@ -1,10 +1,18 @@
 #pragma once
 #include <cmath>
+#include <functional>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 #include "rammp_arm_interfaces/action/go_to_ee_pose.hpp"
 #include "kinova_gen3_ros2/planned_move_server.h"
+#include "kinova_lowlevel/cartesian_types.h"
 namespace kinova_gen3_ros2 {
+
+// The link a GoToEEPose target is the pose of: the planner's ee_link. Not the
+// node's ee_frame, which is the flange by default.
+inline constexpr char kToolFrame[] = "arm_tool_frame";
 
 // Hosts GoToEEPose: validate -> cuRobo plan_to_pose -> feed the planned
 // trajectory into the shared CommandSink seam (same path as
@@ -14,15 +22,49 @@ class GoToEEPoseServer
     : public PlannedMoveServer<rammp_arm_interfaces::action::GoToEEPose> {
 public:
   using Action = rammp_arm_interfaces::action::GoToEEPose;
+  // The pose of kToolFrame in arm_mount with the arm at joints `q`. Called
+  // from the server's callback group, possibly from several threads at once.
+  using ToolPoseFn = std::function<kinova::Pose(const std::vector<double> &q)>;
 
+  // Without `tool_pose` the server cannot tell where the tool is, and plans
+  // every goal.
   GoToEEPoseServer(rclcpp::Node::SharedPtr node, GoalRouter &router,
                    CuroboPlanClient &planner,
                    rclcpp::CallbackGroup::SharedPtr cb_group,
-                   std::vector<std::string> arm_joint_names)
+                   std::vector<std::string> arm_joint_names,
+                   ToolPoseFn tool_pose = {})
       : PlannedMoveServer<Action>(node, "go_to_ee_pose", router, planner,
-                                  cb_group, std::move(arm_joint_names)) {}
+                                  cb_group, std::move(arm_joint_names)),
+        tool_pose_(std::move(tool_pose)) {}
 
 protected:
+  // How close the tool must be to a goal's pose to count as already there
+  // (#98): 2 mm and 0.01 rad (0.6 deg). Starting values, to sit just above
+  // where the tool comes to rest after a GoToEEPose.
+  static constexpr double kAtPoseTolM = 0.002;
+  static constexpr double kAtPoseTolRad = 0.01;
+
+  // The tool at the goal's pose, whatever the joints and the goal's other
+  // fields: orientation_hold constrains a motion and there is none to make,
+  // and preferred_joints chooses among ways to reach a pose the tool has
+  // already reached.
+  bool already_there(const Action::Goal &goal,
+                     const std::vector<double> &q) override {
+    if (!tool_pose_)
+      return false;
+    const auto &t = goal.target.pose;
+    Eigen::Quaterniond R(t.orientation.w, t.orientation.x, t.orientation.y,
+                         t.orientation.z);
+    if (!(R.norm() > 0.0)) // names no orientation: the planner's to refuse
+      return false;
+    R.normalize();
+    const kinova::Pose tool = tool_pose_(q);
+    const Eigen::Vector3d p(t.position.x, t.position.y, t.position.z);
+    // angularDistance reads q and -q as the one rotation they are.
+    return (tool.p - p).norm() <= kAtPoseTolM &&
+           tool.R.angularDistance(R) <= kAtPoseTolRad;
+  }
+
   std::optional<std::string>
   check_plan(const CuroboPlanClient::Outcome &outcome) override {
     if (auto why =
@@ -73,6 +115,9 @@ protected:
     planner_.plan(goal.target.pose, this->start_config(), goal.orientation_hold,
                   goal.preferred_joints, std::move(on_fb), std::move(on_done));
   }
+
+private:
+  ToolPoseFn tool_pose_;
 };
 
 } // namespace kinova_gen3_ros2

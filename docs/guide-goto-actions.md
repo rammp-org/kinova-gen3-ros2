@@ -18,13 +18,19 @@ cancel, rejection and failure. Only the goal differs.
 resolved to 7 joint angles and planned exactly the same way. **None of these is
 a planner bypass** — nothing drives the arm straight at a target.
 
-**A joint-space goal the arm is already at is not planned.** When every joint is
-within 0.01 rad (0.6°) of a `go_to_joint_config` target or of a preset, the
-planner is skipped and the arm holds where it is, without closing that last
-fraction of a degree. The goal still goes through the supervisor, so it is
-refused, preempts and switches control mode as any other goal does, and it
-returns `SUCCESSFUL` at once. `go_to_ee_pose` and the multi-target actions
-always plan.
+**A goal the arm is already at is not planned.** The planner is skipped and the
+arm holds where it is, without closing the last fraction of a degree or
+millimetre, when:
+
+- every joint is within 0.01 rad (0.6°) of a `go_to_joint_config` target or of
+  a preset, or
+- the tool (`arm_tool_frame`) is within 2 mm and 0.01 rad of a `go_to_ee_pose`
+  target. `orientation_hold` and `preferred_joints` do not change this: a tool
+  already at the pose is not moved to a preferred configuration.
+
+The goal still goes through the supervisor, so it is refused, preempts and
+switches control mode as any other goal does, and it returns `SUCCESSFUL` at
+once. The multi-target actions always plan.
 
 ## Several targets in one motion
 

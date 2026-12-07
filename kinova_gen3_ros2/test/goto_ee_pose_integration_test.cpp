@@ -788,3 +788,16 @@ TEST_F(GotoServerTest, APoseTurnedAFewDegreesIsStillPlanned) {
   EXPECT_EQ(r.fake.pose_targets_seen().size(), 1u);
   EXPECT_EQ(r.sup.last_goal.trajectory.points.size(), 3u);
 }
+
+// A quaternion whose norm overflows cannot be normalised, so it names no
+// orientation to compare: planned, and the planner's to refuse. Scaled down it
+// would be a half turn about x, 90 deg from where the tool is.
+TEST_F(GotoServerTest, AQuaternionTooLargeToNormaliseIsStillPlanned) {
+  Rig r("goto_it_huge_quat", tool_at_test_pose);
+  auto goal = goal_at_test_pose();
+  goal.target.pose.orientation.w = 0.0;
+  goal.target.pose.orientation.x = 1e200;
+
+  EXPECT_EQ(send_goal(r.node, goal), result_code::kSuccessful);
+  EXPECT_EQ(r.fake.pose_targets_seen().size(), 1u);
+}

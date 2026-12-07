@@ -55,7 +55,9 @@ protected:
     const auto &t = goal.target.pose;
     Eigen::Quaterniond R(t.orientation.w, t.orientation.x, t.orientation.y,
                          t.orientation.z);
-    if (!(R.norm() > 0.0)) // names no orientation: the planner's to refuse
+    // Zero, non-finite, or too large or small to normalise: it names no
+    // orientation to compare. Left for the planner to refuse.
+    if (!std::isnormal(R.squaredNorm()))
       return false;
     R.normalize();
     const kinova::Pose tool = tool_pose_(q);

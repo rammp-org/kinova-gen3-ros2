@@ -4,9 +4,9 @@
 
 - `go_to_preset`, `go_to_joint_config` and `go_to_ee_pose` no longer move the arm when it
   is already at the target (#98). cuRobo answered such a goal with a trajectory out and
-  back; now the planner is skipped and the arm holds where it is when every joint is
-  within 0.01 rad of a joint-space target, or the tool (`arm_tool_frame`) is within 2 mm
-  and 0.01 rad of a pose target. The goal still goes through the supervisor and returns
+  back; now the planner is skipped and the arm holds where it is when it is at rest and
+  every joint is within 0.01 rad of a joint-space target, or the tool (`arm_tool_frame`)
+  is within 2 mm and 0.01 rad of a pose target. The goal still goes through the supervisor and returns
   `SUCCESSFUL` at once. A `go_to_ee_pose` goal whose pose is already met is not moved to
   its `preferred_joints`. *Do:* nothing.
 

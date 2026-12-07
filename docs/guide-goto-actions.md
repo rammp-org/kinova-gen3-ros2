@@ -20,7 +20,7 @@ a planner bypass** — nothing drives the arm straight at a target.
 
 **A goal the arm is already at is not planned.** The planner is skipped and the
 arm holds where it is, without closing the last fraction of a degree or
-millimetre, when:
+millimetre, when it is at rest (every joint under 0.05 rad/s) and:
 
 - every joint is within 0.01 rad (0.6°) of a `go_to_joint_config` target or of
   a preset, or

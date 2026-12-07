@@ -136,6 +136,10 @@ protected:
   // should sit just above the error the arm comes to rest with after a GoTo,
   // which is larger in impedance mode than in position mode.
   static constexpr double kAtGoalTolRad = 0.01;
+  // How slow every joint must be for the arm to count as at rest there.
+  // 0.05 rad/s (2.9 deg/s) is a starting value: above the velocity a
+  // stationary arm reports, below any commanded motion.
+  static constexpr double kAtRestRadPerS = 0.05;
   // Whether measured `q` is at the joint-space `target`. The difference is
   // taken modulo 2 pi: the transport reports a continuous joint wrapped into
   // (-pi, pi], while a target may name the same angle unwrapped (home's joint
@@ -283,15 +287,24 @@ private:
     // configuration exactly as it is handed a plan, so such a goal is still
     // refused for a faulted arm, an open stream or a missing token, still
     // preempts a running goal, and still switches the control mode.
-    if (const std::vector<double> q = start_config();
-        already_there(*gh->get_goal(), q)) {
-      RCLCPP_INFO(node_->get_logger(),
-                  "already at the goal: holding, not planning");
-      trajectory_msgs::msg::JointTrajectory hold;
-      hold.points.resize(1);
-      hold.points[0].positions = q;
-      start_execution(id, gh, hold);
-      return;
+    //
+    // A hold is for an arm at rest: it pins the arm at this one sample, and an
+    // arm moving through the goal on another trajectory would be pulled back
+    // to it, so that one is planned for as before. The stamp is checked on
+    // this same read because on_query_state answers a failed read with a
+    // default state, which must not pass for an arm standing at zero.
+    const kinova::interface::ArmState s = sink_->on_query_state();
+    if (s.stamp_s > 0.0 && s.qd.cwiseAbs().maxCoeff() <= kAtRestRadPerS) {
+      const std::vector<double> q(s.q.data(), s.q.data() + s.q.size());
+      if (already_there(*gh->get_goal(), q)) {
+        RCLCPP_INFO(node_->get_logger(),
+                    "already at the goal: holding, not planning");
+        trajectory_msgs::msg::JointTrajectory hold;
+        hold.points.resize(1);
+        hold.points[0].positions = q;
+        start_execution(id, gh, hold);
+        return;
+      }
     }
     auto planning = std::make_shared<typename ActionT::Feedback>();
     planning->phase = "planning";

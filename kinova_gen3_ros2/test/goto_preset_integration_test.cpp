@@ -317,6 +317,33 @@ TEST_F(GotoPresetTest, NearThePresetIsStillPlanned) {
   EXPECT_EQ(sup.last_goal.trajectory.points.size(), 3u);
 }
 
+// A hold is for an arm at rest. One passing through the preset at speed, on
+// another goal's trajectory, is planned for as before: a hold at the sampled
+// configuration would pull it back to where it was when the goal arrived.
+TEST_F(GotoPresetTest, MovingThroughThePresetIsStillPlanned) {
+  auto node = std::make_shared<rclcpp::Node>("goto_preset_moving");
+  kinova_gen3_ros2::test::FakeCuroboServer fake(node, /*succeed=*/true,
+                                                /*n_points=*/3);
+  auto grp = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  kinova_gen3_ros2::CuroboPlanClient planner(node, grp);
+  DummyPort dummy;
+  kinova_gen3_ros2::GoalRouter router(dummy);
+  kinova_gen3_ros2::GoToPresetServer server(
+      node, router, planner, grp, test_registry(),
+      kinova_gen3_ros2::test::kArmJointNames);
+  FakeSupervisor sup(router);
+  server.set_command_sink(&sup);
+  rclcpp::executors::MultiThreadedExecutor ex;
+  ex.add_node(node);
+  SpinThread spin(ex);
+  sup.q << 0.0, 0.262, 3.142 - 2.0 * M_PI, -2.269, 0.0, 0.96, 1.571;
+  sup.qd << 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0; // joint 2 at 0.5 rad/s
+
+  EXPECT_EQ(send_and_get_code(node, "home"), result_code::kSuccessful);
+  EXPECT_EQ(fake.joint_holds_seen().size(), 1u);
+  EXPECT_EQ(sup.last_goal.trajectory.points.size(), 3u);
+}
+
 // Skipping the planner must not skip the supervisor: a goal it would refuse
 // (arm faulted, a stream open, no authority) is still refused when the arm
 // happens to be at the preset.

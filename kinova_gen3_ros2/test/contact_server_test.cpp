@@ -45,6 +45,7 @@ struct Rig {
                                  /*seed=*/42};
   kinova::interface::Token token{};
   rclcpp::Node::SharedPtr node, client_node;
+  rclcpp::Publisher<std_msgs::msg::Empty>::SharedPtr reset_pub;
   std::unique_ptr<ContactServer> server;
   rclcpp::executors::MultiThreadedExecutor ex;
   std::unique_ptr<SpinThread> spin; // last: stops before anything it spins
@@ -80,16 +81,25 @@ struct Rig {
     return fut.get();
   }
   // One std_msgs/Empty on /reset, as the orchestrator publishes. False when
-  // nothing subscribes to it within 5 s.
+  // nothing subscribes to it within 5 s. The publisher outlives the call, so
+  // a message is not dropped with its writer.
   bool publish_reset() {
-    auto pub =
-        client_node->create_publisher<std_msgs::msg::Empty>("/reset", 10);
-    for (int i = 0; i < 250 && pub->get_subscription_count() == 0; ++i)
+    if (!reset_pub)
+      reset_pub =
+          client_node->create_publisher<std_msgs::msg::Empty>("/reset", 10);
+    for (int i = 0; i < 250 && reset_pub->get_subscription_count() == 0; ++i)
       std::this_thread::sleep_for(20ms);
-    if (pub->get_subscription_count() == 0)
+    if (reset_pub->get_subscription_count() == 0)
       return false;
-    pub->publish(std_msgs::msg::Empty());
+    reset_pub->publish(std_msgs::msg::Empty());
     return true;
+  }
+  bool wait_for_default() {
+    for (int i = 0;
+         i < 250 && profile() != kinova::interface::ContactProfile::kDefault;
+         ++i)
+      std::this_thread::sleep_for(20ms);
+    return profile() == kinova::interface::ContactProfile::kDefault;
   }
   kinova::interface::ContactProfile profile() {
     return sink.on_query_contact().profile;
@@ -243,26 +253,37 @@ TEST_F(ContactServerTest, ResetReturnsThresholdsToDefault) {
   ASSERT_EQ(r.profile(), kinova::interface::ContactProfile::kCustom);
 
   ASSERT_TRUE(r.publish_reset()) << "nothing subscribes to /reset";
-  for (int i = 0;
-       i < 250 && r.profile() != kinova::interface::ContactProfile::kDefault;
-       ++i)
-    std::this_thread::sleep_for(20ms);
-  EXPECT_EQ(r.profile(), kinova::interface::ContactProfile::kDefault);
+  EXPECT_TRUE(r.wait_for_default());
   EXPECT_EQ(to_std(r.sink.on_query_contact().status.theta),
             to_std(r.sink.profiles.normal));
 }
 
-// Already on the default profile: /reset sets nothing.
+// Already on the default profile: /reset sets nothing. The first reset here
+// finds the default profile; the second undoes a custom set. Exactly two sets
+// reach the sink, the custom one and one reset's, whichever order the first
+// reset and the service call are handled in. A handler that set on every
+// message would make it three.
 TEST_F(ContactServerTest, ResetOnDefaultProfileSetsNothing) {
   Rig r("contact_reset_default");
   ASSERT_TRUE(r.publish_reset()) << "nothing subscribes to /reset";
-  std::this_thread::sleep_for(300ms);
-  EXPECT_EQ(r.sink.set_count(), 0u);
+  const auto res =
+      r.call(Srv::Request::PROFILE_CUSTOM, {10, 10, 8, 8, 3, 3, 3});
+  ASSERT_TRUE(res);
+  ASSERT_TRUE(res->accepted) << res->message;
+  ASSERT_TRUE(r.publish_reset());
+  EXPECT_TRUE(r.wait_for_default());
+  EXPECT_EQ(r.sink.set_count(), 2u);
 }
 
 // With detection off there are no thresholds to reset: no /reset subscription.
+// A node counts its own subscriptions at once, as the first rig shows.
 TEST_F(ContactServerTest, NoResetSubscriptionWithDetectionOff) {
+  {
+    Rig on("contact_reset_on");
+    EXPECT_EQ(on.node->count_subscribers("/reset"), 1u);
+  }
   Rig off("contact_reset_off", "off");
+  EXPECT_GE(off.node->count_publishers("/diagnostics"), 1u);
   EXPECT_EQ(off.node->count_subscribers("/reset"), 0u);
 }
 

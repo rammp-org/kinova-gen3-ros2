@@ -215,7 +215,9 @@ already on `default` it does nothing. The message carries no token and the reset
 **not token-gated**: any node may publish it, it applies under
 `arbitration_mode:=enforced` and while e-stopped, and it replaces whatever the owner
 set, `sensitive` included. A client that needs its thresholds across a `/reset` sets
-them again afterwards. Whether this stays ungated is
+them again afterwards. Nothing replays or acknowledges a `/reset`: an arm node
+that has not yet discovered the orchestrator when it publishes its start-up message
+misses that one, and the next comes after the next execution. Whether this stays ungated is
 [#101](https://github.com/rammp-org/kinova-gen3-ros2/issues/101).
 
 **`observe` and `off`.** `contact_detection:=observe` runs the detector and reports

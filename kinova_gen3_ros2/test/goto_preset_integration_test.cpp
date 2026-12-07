@@ -5,6 +5,7 @@
 #include <future>
 #include <limits>
 #include <thread>
+#include <utility>
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "rammp_arm_interfaces/action/go_to_preset.hpp"
@@ -398,21 +399,44 @@ TEST_F(GotoPresetTest, ANonFiniteVelocityIsStillPlanned) {
 }
 
 namespace {
-// FakeSupervisor, but the first goal waits inside the admission check until
-// the test releases it: pins a cancel to the window before the server marks
-// the goal as executing.
+// FakeSupervisor, but one call waits until the test releases it, which pins a
+// cancel to a window before the server marks the goal as executing: the first
+// admission check (gate_admission), or the state read a goal is accepted on
+// (gate_state_read; the one before it is the goal gate's).
 struct GatedSupervisor : public FakeSupervisor {
   using FakeSupervisor::FakeSupervisor;
-  std::promise<void> in_goal;
+  std::promise<void> entered;
   std::shared_future<void> release;
-  std::atomic<bool> gated{true};
+  std::atomic<bool> gate_admission{false};
+  std::atomic<int> gate_state_read{0}; // which on_query_state call, 1-based
+  std::atomic<int> state_reads{0};
+  void wait_once() {
+    entered.set_value();
+    release.wait();
+  }
   GoalResponse on_trajectory_goal(const TrajectoryGoal &g) override {
-    if (gated.exchange(false)) {
-      in_goal.set_value();
-      release.wait();
-    }
+    if (gate_admission.exchange(false))
+      wait_once();
     return FakeSupervisor::on_trajectory_goal(g);
   }
+  ArmState on_query_state() override {
+    if (++state_reads == gate_state_read)
+      wait_once();
+    return FakeSupervisor::on_query_state();
+  }
+};
+
+// Opens a GatedSupervisor's gate, at the latest when it goes out of scope: a
+// failed ASSERT must not leave a callback waiting on the gate, or the spinner
+// declared before this never joins.
+struct Gate {
+  std::promise<void> p;
+  bool open_ = false;
+  void open() {
+    if (!std::exchange(open_, true))
+      p.set_value();
+  }
+  ~Gate() { open(); }
 };
 } // namespace
 
@@ -449,23 +473,32 @@ TEST_F(GotoPresetTest, CancelingAHoldLeavesAnotherGoalsPlanAlone) {
       node, router, planner, grp, registry,
       kinova_gen3_ros2::test::kArmJointNames);
   GatedSupervisor sup(router);
-  std::promise<void> release;
-  sup.release = release.get_future().share();
+  sup.gate_admission = true;
+  sup.q << 0.0, 0.262, 3.142 - 2.0 * M_PI, -2.269, 0.0, 0.96, 1.571; // at home
   server.set_command_sink(&sup);
+  // What the callbacks write to, declared before the spinner that runs them.
+  std::promise<int> away_code;
+  std::promise<rclcpp_action::ResultCode> home_status;
+  std::atomic<bool> away_plan_owned{false};
   rclcpp::executors::MultiThreadedExecutor ex;
   ex.add_node(node);
   SpinThread spin(ex);
-  sup.q << 0.0, 0.262, 3.142 - 2.0 * M_PI, -2.269, 0.0, 0.96, 1.571; // at home
+  Gate gate;
+  sup.release = gate.p.get_future().share();
 
   auto client =
       rclcpp_action::create_client<GoToPreset>(node, "go_to_preset", grp);
   ASSERT_TRUE(client->wait_for_action_server(5s));
-  std::promise<int> away_code;
-  std::promise<rclcpp_action::ResultCode> home_status;
   rclcpp_action::Client<GoToPreset>::SendGoalOptions away_opts, home_opts;
   away_opts.result_callback = [&](const ClientHandle::WrappedResult &wr) {
     away_code.set_value(wr.result ? wr.result->error_code : kNoResult);
   };
+  away_opts.feedback_callback =
+      [&](ClientHandle::SharedPtr,
+          const std::shared_ptr<const GoToPreset::Feedback> fb) {
+        if (fb->planner_state == "held")
+          away_plan_owned = true;
+      };
   home_opts.result_callback = [&](const ClientHandle::WrappedResult &wr) {
     home_status.set_value(wr.code);
   };
@@ -480,6 +513,15 @@ TEST_F(GotoPresetTest, CancelingAHoldLeavesAnotherGoalsPlanAlone) {
   auto plan_future = plan_taken.get_future();
   ASSERT_EQ(plan_future.wait_for(5s), std::future_status::ready);
   auto plan = plan_future.get();
+  // The planner's feedback comes back through the plan client only once that
+  // has the plan's handle, which is what its cancel() would use.
+  auto held = std::make_shared<PlanToJoints::Feedback>();
+  held->state = "held";
+  for (int i = 0; i < 500 && !away_plan_owned; ++i) {
+    plan->publish_feedback(held);
+    std::this_thread::sleep_for(10ms);
+  }
+  ASSERT_TRUE(away_plan_owned);
 
   // `home`, where the arm is: a hold, canceled before it is executing.
   GoToPreset::Goal home;
@@ -488,15 +530,20 @@ TEST_F(GotoPresetTest, CancelingAHoldLeavesAnotherGoalsPlanAlone) {
   auto home_gh = client->async_send_goal(home, home_opts);
   ASSERT_EQ(home_gh.wait_for(5s), std::future_status::ready);
   ASSERT_TRUE(home_gh.get());
-  ASSERT_EQ(sup.in_goal.get_future().wait_for(5s), std::future_status::ready);
+  ASSERT_EQ(sup.entered.get_future().wait_for(5s), std::future_status::ready);
   auto cancel = client->async_cancel_goal(home_gh.get());
   ASSERT_EQ(cancel.wait_for(5s), std::future_status::ready);
 
-  // Time for a cancel wrongly passed on to the planner to arrive.
+  // The hold runs its course first, so the two goals are never in the fake
+  // supervisor together; then time for a cancel wrongly passed on to the
+  // planner to arrive.
+  gate.open();
+  auto home_result = home_status.get_future();
+  ASSERT_EQ(home_result.wait_for(5s), std::future_status::ready);
+  EXPECT_EQ(home_result.get(), rclcpp_action::ResultCode::CANCELED);
   for (int i = 0; i < 30 && !plan->is_canceling(); ++i)
     std::this_thread::sleep_for(10ms);
   EXPECT_FALSE(plan->is_canceling());
-  release.set_value();
 
   auto planned = std::make_shared<PlanToJoints::Result>();
   planned->success = !plan->is_canceling();
@@ -517,9 +564,58 @@ TEST_F(GotoPresetTest, CancelingAHoldLeavesAnotherGoalsPlanAlone) {
   auto away_result = away_code.get_future();
   ASSERT_EQ(away_result.wait_for(5s), std::future_status::ready);
   EXPECT_EQ(away_result.get(), result_code::kSuccessful);
-  auto home_result = home_status.get_future();
-  ASSERT_EQ(home_result.wait_for(5s), std::future_status::ready);
-  EXPECT_EQ(home_result.get(), rclcpp_action::ResultCode::CANCELED);
+}
+
+// A goal canceled before its hold is handed over is not handed over: the
+// supervisor would take the hold and preempt whatever it was running. The
+// planned path has the same check when its plan comes back.
+TEST_F(GotoPresetTest,
+       AHoldCanceledBeforeItIsHandedOverNeverReachesTheSupervisor) {
+  using ClientHandle = rclcpp_action::ClientGoalHandle<GoToPreset>;
+  auto node = std::make_shared<rclcpp::Node>("goto_preset_hold_precancel");
+  kinova_gen3_ros2::test::FakeCuroboServer fake(node, /*succeed=*/true,
+                                                /*n_points=*/3);
+  auto grp = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  kinova_gen3_ros2::CuroboPlanClient planner(node, grp);
+  DummyPort dummy;
+  kinova_gen3_ros2::GoalRouter router(dummy);
+  kinova_gen3_ros2::GoToPresetServer server(
+      node, router, planner, grp, test_registry(),
+      kinova_gen3_ros2::test::kArmJointNames);
+  GatedSupervisor sup(router);
+  sup.gate_state_read = 2; // the read the goal is accepted on
+  sup.q << 0.0, 0.262, 3.142 - 2.0 * M_PI, -2.269, 0.0, 0.96, 1.571;
+  server.set_command_sink(&sup);
+  std::promise<rclcpp_action::ResultCode> status;
+  rclcpp::executors::MultiThreadedExecutor ex;
+  ex.add_node(node);
+  SpinThread spin(ex);
+  Gate gate;
+  sup.release = gate.p.get_future().share();
+
+  auto client =
+      rclcpp_action::create_client<GoToPreset>(node, "go_to_preset", grp);
+  ASSERT_TRUE(client->wait_for_action_server(5s));
+  rclcpp_action::Client<GoToPreset>::SendGoalOptions opts;
+  opts.result_callback = [&](const ClientHandle::WrappedResult &wr) {
+    status.set_value(wr.code);
+  };
+  GoToPreset::Goal home;
+  home.preset_name = "home";
+  home.speed_scale = 1.0;
+  auto gh = client->async_send_goal(home, opts);
+  ASSERT_EQ(sup.entered.get_future().wait_for(5s), std::future_status::ready);
+  ASSERT_EQ(gh.wait_for(5s), std::future_status::ready);
+  ASSERT_TRUE(gh.get());
+  auto cancel = client->async_cancel_goal(gh.get());
+  ASSERT_EQ(cancel.wait_for(5s), std::future_status::ready);
+  gate.open();
+
+  auto result = status.get_future();
+  ASSERT_EQ(result.wait_for(5s), std::future_status::ready);
+  EXPECT_EQ(result.get(), rclcpp_action::ResultCode::CANCELED);
+  EXPECT_FALSE(sup.got_goal);
+  EXPECT_TRUE(fake.joint_holds_seen().empty());
 }
 
 // `home` and `rest` are the names callers code against: a stock node has both,

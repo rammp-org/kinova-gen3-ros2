@@ -268,7 +268,8 @@ private:
             {id, token}); // Supervisor -> kPreempted -> settle()
     } else if (planning) {
       // The planner is shared and its cancel() stops whatever plan is in
-      // flight, so only a goal whose own plan that is may call it.
+      // flight, so a goal that has none of its own must not call it. (A goal
+      // that has one can still stop another's in a narrow race: #8.)
       planner_.cancel();
     }
     // Otherwise mid-handover: a plan that has come back, or a hold. That is
@@ -301,6 +302,14 @@ private:
     if (s.stamp_s > 0.0 && (s.qd.array().abs() <= kAtRestRadPerS).all()) {
       const std::vector<double> q(s.q.data(), s.q.data() + s.q.size());
       if (already_there(*gh->get_goal(), q)) {
+        // As on_plan_done does for a plan: a goal canceled by now is not
+        // handed over, since the supervisor would preempt for it.
+        if (gh->is_canceling()) {
+          settle_local(gh, kinova::interface::result_code::kPreempted,
+                       "canceled before the hold");
+          erase(id);
+          return;
+        }
         RCLCPP_INFO(node_->get_logger(),
                     "already at the goal: holding, not planning");
         trajectory_msgs::msg::JointTrajectory hold;

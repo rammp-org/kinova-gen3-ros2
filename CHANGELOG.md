@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 2.3.0 — 2026-12-07
+
+A minor release. The GoTo actions no longer move an arm that is already at its target,
+and the node puts the contact thresholds back on the default profile when the
+orchestrator publishes `/reset`. No goal, result or service changed. The image builds
+on the same `rammp-base:2.4.0-jp6` and pins the same kinova-gen3-driver v2.0.0 and
+RAMMP-CuRobo v2.1.0 as 2.2.0. A deployment adds `/reset` to the arm node's `subscribes`.
+
 - `go_to_preset`, `go_to_joint_config` and `go_to_ee_pose` no longer move the arm when it
   is already at the target (#98). cuRobo answered such a goal with a trajectory out and
   back; now the planner is skipped and the arm holds where it is when it is at rest and

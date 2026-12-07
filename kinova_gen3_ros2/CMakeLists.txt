@@ -102,7 +102,7 @@ add_library(contact_server src/contact_server.cpp src/contact_params.cpp)
 target_include_directories(contact_server PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 ament_target_dependencies(contact_server
-  rclcpp rammp_arm_interfaces sensor_msgs diagnostic_msgs diagnostic_updater)
+  rclcpp rammp_arm_interfaces sensor_msgs std_msgs diagnostic_msgs diagnostic_updater)
 target_link_libraries(contact_server kinova_lowlevel::kinova_lowlevel)
 
 # The global_speed_scale parameter (driver #114) and its "Speed scale"
@@ -161,7 +161,7 @@ if(BUILD_TESTING)
   target_include_directories(contact_server_test PRIVATE test)
   target_link_libraries(contact_server_test contact_server)
   ament_target_dependencies(contact_server_test
-    rclcpp rammp_arm_interfaces sensor_msgs diagnostic_msgs diagnostic_updater)
+    rclcpp rammp_arm_interfaces sensor_msgs std_msgs diagnostic_msgs diagnostic_updater)
 
   ament_add_gtest(speed_scale_param_test test/speed_scale_param_test.cpp)
   target_link_libraries(speed_scale_param_test speed_scale_param)

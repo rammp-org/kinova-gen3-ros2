@@ -1,6 +1,7 @@
-// /set_contact_thresholds, the "Contact detection" diagnostics and the
-// contact_debug_topic residual topic, against a fake contact sink behind core's
-// real Arbiter (enforced), so the token gate is the real one. No robot.
+// /set_contact_thresholds, the /reset subscription, the "Contact detection"
+// diagnostics and the contact_debug_topic residual topic, against a fake
+// contact sink behind core's real Arbiter (enforced), so the token gate is the
+// real one. No robot.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -15,6 +16,7 @@
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
 #include "diagnostic_msgs/msg/diagnostic_status.hpp"
 #include "sensor_msgs/msg/joint_state.hpp"
+#include "std_msgs/msg/empty.hpp"
 #include "kinova_gen3_ros2/contact_server.h"
 #include "kinova_lowlevel/interface/arbiter.h"
 #include "fake_contact_sink.h"
@@ -52,8 +54,8 @@ struct Rig {
     token = arb.grant("contact_server_test").token;
     node = std::make_shared<rclcpp::Node>(name);
     client_node = std::make_shared<rclcpp::Node>(name + "_client");
-    server = std::make_unique<ContactServer>(node, arb, std::move(detection),
-                                             debug_topic, kArmJoints);
+    server = std::make_unique<ContactServer>(
+        node, arb, sink, std::move(detection), debug_topic, kArmJoints);
     ex.add_node(node);
     spin = std::make_unique<SpinThread>(ex);
   }
@@ -76,6 +78,21 @@ struct Rig {
       return nullptr;
     }
     return fut.get();
+  }
+  // One std_msgs/Empty on /reset, as the orchestrator publishes. False when
+  // nothing subscribes to it within 5 s.
+  bool publish_reset() {
+    auto pub =
+        client_node->create_publisher<std_msgs::msg::Empty>("/reset", 10);
+    for (int i = 0; i < 250 && pub->get_subscription_count() == 0; ++i)
+      std::this_thread::sleep_for(20ms);
+    if (pub->get_subscription_count() == 0)
+      return false;
+    pub->publish(std_msgs::msg::Empty());
+    return true;
+  }
+  kinova::interface::ContactProfile profile() {
+    return sink.on_query_contact().profile;
   }
 };
 
@@ -211,6 +228,42 @@ TEST_F(ContactServerTest, AppliesNamedProfile) {
   EXPECT_EQ(to_std(res->thresholds), to_std(r.sink.profiles.normal));
   EXPECT_EQ(r.sink.sets.back().profile,
             kinova::interface::ContactProfile::kDefault);
+}
+
+// /reset (the orchestrator's, on start and after every action) puts the
+// thresholds back on the default profile, so a setting an engine left behind
+// does not outlive its action. The message carries no token and the arbiter
+// here is enforced: the reset does not go through the token gate.
+TEST_F(ContactServerTest, ResetReturnsThresholdsToDefault) {
+  Rig r("contact_reset");
+  const std::vector<double> custom = {10, 10, 8, 8, 3, 3, 3};
+  const auto res = r.call(Srv::Request::PROFILE_CUSTOM, custom);
+  ASSERT_TRUE(res);
+  ASSERT_TRUE(res->accepted) << res->message;
+  ASSERT_EQ(r.profile(), kinova::interface::ContactProfile::kCustom);
+
+  ASSERT_TRUE(r.publish_reset()) << "nothing subscribes to /reset";
+  for (int i = 0;
+       i < 250 && r.profile() != kinova::interface::ContactProfile::kDefault;
+       ++i)
+    std::this_thread::sleep_for(20ms);
+  EXPECT_EQ(r.profile(), kinova::interface::ContactProfile::kDefault);
+  EXPECT_EQ(to_std(r.sink.on_query_contact().status.theta),
+            to_std(r.sink.profiles.normal));
+}
+
+// Already on the default profile: /reset sets nothing.
+TEST_F(ContactServerTest, ResetOnDefaultProfileSetsNothing) {
+  Rig r("contact_reset_default");
+  ASSERT_TRUE(r.publish_reset()) << "nothing subscribes to /reset";
+  std::this_thread::sleep_for(300ms);
+  EXPECT_EQ(r.sink.set_count(), 0u);
+}
+
+// With detection off there are no thresholds to reset: no /reset subscription.
+TEST_F(ContactServerTest, NoResetSubscriptionWithDetectionOff) {
+  Rig off("contact_reset_off", "off");
+  EXPECT_EQ(off.node->count_subscribers("/reset"), 0u);
 }
 
 // contact_debug_topic is off by default: no residual topic, and no

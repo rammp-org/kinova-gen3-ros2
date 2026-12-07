@@ -416,9 +416,10 @@ int main(int argc, char **argv) {
   // WARN) while a contact stop is latched.
   kinova_gen3_ros2::GripperServer gripper_server(node, arb, expect_gripper,
                                                  &arb);
-  // Wired to the Arbiter: the threshold set is gated on the token.
+  // Wired to the Arbiter: the threshold set is gated on the token. And to the
+  // Supervisor, for /reset alone: that message carries no token.
   kinova_gen3_ros2::ContactServer contact_server(
-      node, arb, contact_cfg.detection, contact_cfg.debug_topic,
+      node, arb, sup, contact_cfg.detection, contact_cfg.debug_topic,
       {js_names.begin(), js_names.begin() + kinova::kNumJoints});
   backend->set_gripper_sink(&arb);
   // 20 Hz is enough for a gripper and keeps the pump thread free of a second

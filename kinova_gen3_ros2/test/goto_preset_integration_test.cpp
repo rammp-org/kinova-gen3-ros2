@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <chrono>
+#include <cmath>
 #include <future>
 #include <limits>
 #include <thread>
@@ -257,6 +258,89 @@ TEST_F(GotoPresetTest, UnknownHoldIsRejected) {
   EXPECT_EQ(send_and_get_code(node, "home", 1.0, 9), kGoalRejected);
   EXPECT_TRUE(fake.joint_holds_seen().empty());
   EXPECT_FALSE(sup.got_goal);
+}
+
+// #98: asked for the preset it is already at, the arm is not planned anywhere
+// -- cuRobo answers a start == goal request with a loop out and back. The
+// measured configuration is as the transport reports it: a few mrad off the
+// preset, and joint 3 (continuous) wrapped into (-pi, pi], so home's 3.142
+// reads -3.1412.
+TEST_F(GotoPresetTest, AlreadyAtThePresetIsHeldNotPlanned) {
+  auto node = std::make_shared<rclcpp::Node>("goto_preset_there");
+  kinova_gen3_ros2::test::FakeCuroboServer fake(node, /*succeed=*/true,
+                                                /*n_points=*/3);
+  auto grp = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  kinova_gen3_ros2::CuroboPlanClient planner(node, grp);
+  DummyPort dummy;
+  kinova_gen3_ros2::GoalRouter router(dummy);
+  kinova_gen3_ros2::GoToPresetServer server(
+      node, router, planner, grp, test_registry(),
+      kinova_gen3_ros2::test::kArmJointNames);
+  FakeSupervisor sup(router);
+  server.set_command_sink(&sup);
+  rclcpp::executors::MultiThreadedExecutor ex;
+  ex.add_node(node);
+  SpinThread spin(ex);
+  sup.q << 0.004, 0.258, 3.142 - 2.0 * M_PI, -2.269, 0.0, 0.96, 1.571;
+
+  EXPECT_EQ(send_and_get_code(node, "home"), result_code::kSuccessful);
+  EXPECT_TRUE(fake.joint_holds_seen().empty()); // the planner was never asked
+  // The supervisor is handed a hold at the measured configuration: nothing to
+  // travel, not even the last few mrad to the preset.
+  ASSERT_TRUE(sup.got_goal);
+  ASSERT_EQ(sup.last_goal.trajectory.points.size(), 1u);
+  EXPECT_EQ(sup.last_goal.trajectory.points[0].q, sup.q);
+  EXPECT_EQ(sup.last_goal.trajectory.points[0].t_s, 0.0);
+}
+
+// One joint 0.02 rad (1.1 deg) off the preset is a move, and is planned.
+TEST_F(GotoPresetTest, NearThePresetIsStillPlanned) {
+  auto node = std::make_shared<rclcpp::Node>("goto_preset_near");
+  kinova_gen3_ros2::test::FakeCuroboServer fake(node, /*succeed=*/true,
+                                                /*n_points=*/3);
+  auto grp = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  kinova_gen3_ros2::CuroboPlanClient planner(node, grp);
+  DummyPort dummy;
+  kinova_gen3_ros2::GoalRouter router(dummy);
+  kinova_gen3_ros2::GoToPresetServer server(
+      node, router, planner, grp, test_registry(),
+      kinova_gen3_ros2::test::kArmJointNames);
+  FakeSupervisor sup(router);
+  server.set_command_sink(&sup);
+  rclcpp::executors::MultiThreadedExecutor ex;
+  ex.add_node(node);
+  SpinThread spin(ex);
+  sup.q << 0.0, 0.282, 3.142 - 2.0 * M_PI, -2.269, 0.0, 0.96, 1.571;
+
+  EXPECT_EQ(send_and_get_code(node, "home"), result_code::kSuccessful);
+  EXPECT_EQ(fake.joint_holds_seen().size(), 1u);
+  EXPECT_EQ(sup.last_goal.trajectory.points.size(), 3u);
+}
+
+// Skipping the planner must not skip the supervisor: a goal it would refuse
+// (arm faulted, a stream open, no authority) is still refused when the arm
+// happens to be at the preset.
+TEST_F(GotoPresetTest, AlreadyAtThePresetIsStillTheSupervisorsToRefuse) {
+  auto node = std::make_shared<rclcpp::Node>("goto_preset_there_refused");
+  kinova_gen3_ros2::test::FakeCuroboServer fake(node, /*succeed=*/true,
+                                                /*n_points=*/3);
+  auto grp = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  kinova_gen3_ros2::CuroboPlanClient planner(node, grp);
+  DummyPort dummy;
+  kinova_gen3_ros2::GoalRouter router(dummy);
+  kinova_gen3_ros2::GoToPresetServer server(
+      node, router, planner, grp, test_registry(),
+      kinova_gen3_ros2::test::kArmJointNames);
+  FakeSupervisor sup(router);
+  server.set_command_sink(&sup);
+  rclcpp::executors::MultiThreadedExecutor ex;
+  ex.add_node(node);
+  SpinThread spin(ex);
+  sup.q << 0.0, 0.262, 3.142 - 2.0 * M_PI, -2.269, 0.0, 0.96, 1.571;
+  sup.accept = false;
+
+  EXPECT_EQ(send_and_get_code(node, "home"), result_code::kInvalidGoal);
+  EXPECT_TRUE(fake.joint_holds_seen().empty());
 }
 
 // `home` and `rest` are the names callers code against: a stock node has both,

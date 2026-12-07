@@ -39,6 +39,12 @@ protected:
     return std::nullopt;
   }
 
+  std::optional<std::vector<double>>
+  joint_target(const Action::Goal &goal) override {
+    return std::vector<double>(goal.target_joints.begin(),
+                               goal.target_joints.end());
+  }
+
   void start_plan(const Action::Goal &goal, CuroboPlanClient::FeedbackCb on_fb,
                   CuroboPlanClient::DoneCb on_done) override {
     planner_.plan_to_joints(std::vector<double>(goal.target_joints.begin(),

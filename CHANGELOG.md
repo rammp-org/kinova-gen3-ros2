@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `go_to_preset` and `go_to_joint_config` no longer move the arm when it is already at
+  the target (#98). cuRobo answered such a goal with a trajectory out and back; now, when
+  every joint is within 0.01 rad of the target, the planner is skipped and the arm holds
+  where it is. The goal still goes through the supervisor and returns `SUCCESSFUL` at
+  once. *Do:* nothing.
+
 ## 2.2.0 — 2026-12-05
 
 A minor release. `GoToPreset` serves `orientation_hold` (`HOLD_LEVEL`), so a held

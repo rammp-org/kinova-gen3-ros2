@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -123,6 +124,13 @@ protected:
   virtual void start_plan(const typename ActionT::Goal &goal,
                           CuroboPlanClient::FeedbackCb on_fb,
                           CuroboPlanClient::DoneCb on_done) = 0;
+  // The joint configuration `goal` asks for, when that is known without the
+  // planner; nullopt otherwise. A goal whose target the arm is already at is
+  // not planned at all -- see handle_accepted.
+  virtual std::optional<std::vector<double>>
+  joint_target(const typename ActionT::Goal &) {
+    return std::nullopt;
+  }
   // A reason a SUCCESSFUL plan must not be executed (settles PLANNING_FAILED),
   // or nullopt. Runs before the plan reaches the supervisor.
   virtual std::optional<std::string>
@@ -159,6 +167,27 @@ private:
   // guard sits above the largest profile leash with headroom: it now means
   // "the arm is somewhere the plan never was", not "the arm is complying".
   static constexpr double kGotoPathTolImpedanceRad = 0.60;
+  // How close, on every joint, the arm must be to a joint-space goal to count
+  // as already there (#98). 0.01 rad (0.6 deg) is a starting value: it should
+  // sit just above the error the arm comes to rest with after a GoTo, which
+  // is larger in impedance mode than in position mode.
+  static constexpr double kAtGoalTolRad = 0.01;
+
+  // Whether measured `q` is at `target`. The difference is taken modulo 2 pi:
+  // the transport reports a continuous joint wrapped into (-pi, pi], while a
+  // target may name the same angle unwrapped (home's joint 3 is 3.142, which
+  // reads -3.1412). Folding the bounded joints too is harmless: their limits
+  // span less than a turn, so no reachable target is 2 pi from the arm.
+  static bool at_goal(const std::vector<double> &q,
+                      const std::vector<double> &target) {
+    if (target.size() != q.size())
+      return false;
+    for (size_t i = 0; i < q.size(); ++i)
+      if (!(std::abs(std::remainder(q[i] - target[i], 2.0 * M_PI)) <=
+            kAtGoalTolRad))
+        return false;
+    return true;
+  }
 
   // The speed scale the plan is EXECUTED at: the goal's speed_scale, or 1.0
   // for a goal with none -- GoToEEPoses / GoToJointConfigs, whose speeds are
@@ -247,6 +276,26 @@ private:
     {
       std::lock_guard<std::mutex> l(m_);
       goals_[id] = Goal{gh, false, false, gh->get_goal()->token};
+    }
+    // Already at the goal: there is nothing to plan, and cuRobo answers a
+    // start == goal request with a loop out and back (#98). Only the planner
+    // is skipped. The supervisor is handed a hold at the measured
+    // configuration through the same path a plan takes, so such a goal is
+    // still refused for a faulted arm, an open stream or a missing token,
+    // still preempts a running goal, and still switches the control mode.
+    if (const auto target = joint_target(*gh->get_goal())) {
+      const std::vector<double> q = start_config();
+      if (at_goal(q, *target)) {
+        RCLCPP_INFO(node_->get_logger(),
+                    "already at the goal configuration: holding, not planning");
+        CuroboPlanClient::Outcome hold;
+        hold.ok = true;
+        hold.trajectory.joint_names = arm_joint_names_;
+        hold.trajectory.points.resize(1);
+        hold.trajectory.points[0].positions = q;
+        on_plan_done(id, std::move(hold));
+        return;
+      }
     }
     auto planning = std::make_shared<typename ActionT::Feedback>();
     planning->phase = "planning";

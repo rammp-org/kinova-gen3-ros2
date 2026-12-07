@@ -52,6 +52,13 @@ protected:
     return std::nullopt;
   }
 
+  // The preset itself, whatever orientation_hold says: an arm already at the
+  // preset has no motion to hold the tool level through.
+  std::optional<std::vector<double>>
+  joint_target(const Action::Goal &goal) override {
+    return registry_.at(goal.preset_name);
+  }
+
   void start_plan(const Action::Goal &goal, CuroboPlanClient::FeedbackCb on_fb,
                   CuroboPlanClient::DoneCb on_done) override {
     planner_.plan_to_joints(registry_.at(goal.preset_name),

@@ -229,16 +229,17 @@ Set them on the launch line, or with `--ros-args -p name:=value` when running th
 directly (`ros2 run kinova_gen3_panel arm_panel`). Only `port` and `host` are launch
 arguments.
 
-| Parameter            | Default             | Meaning                                                |
-| -------------------- | ------------------- | ------------------------------------------------------ |
-| `host`               | `0.0.0.0`           | Address to bind. All interfaces by default.            |
-| `port`               | `8090`              | HTTP and WebSocket port.                               |
-| `jog_deadman_s`      | `0.18`              | Zero the jog when no "held" has arrived for this long. |
-| `jog_idle_close_s`   | `1.0`               | Close the jog stream after this long idle.             |
-| `stream_timeout_s`   | `0.2`               | `timeout_s` of the streams the panel opens.            |
-| `idle_release_s`     | `60.0`              | Give control back after this long with no command.     |
-| `discovery_period_s` | `3.0`               | How often the node re-checks the graph for features.   |
-| `arm_node`           | `/kinova_gen3_node` | Name of the arm node.                                  |
+| Parameter                 | Default             | Meaning                                                                                                                                   |
+| ------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `host`                    | `0.0.0.0`           | Address to bind. All interfaces by default.                                                                                               |
+| `port`                    | `8090`              | HTTP and WebSocket port.                                                                                                                  |
+| `jog_deadman_s`           | `0.18`              | Zero the jog when no "held" has arrived for this long.                                                                                    |
+| `jog_idle_close_s`        | `1.0`               | Close the jog stream after this long idle.                                                                                                |
+| `stream_timeout_s`        | `0.2`               | `timeout_s` of the streams the panel opens.                                                                                               |
+| `idle_release_s`          | `60.0`              | Give control back after this long with no command.                                                                                        |
+| `discovery_period_s`      | `3.0`               | How often the node re-checks the graph for features.                                                                                      |
+| `arm_node`                | `/kinova_gen3_node` | Name of the arm node.                                                                                                                     |
+| `gripper_closed_position` | `0.9`               | Where "Close gripper" closes to (0 open, 1 fully closed). 0.9 is where the foam pads meet on Snorlax; 1.0 squeezes them into the fingers. |
 
 ## The page protocol
 

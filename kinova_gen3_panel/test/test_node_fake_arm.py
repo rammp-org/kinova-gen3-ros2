@@ -483,6 +483,7 @@ def test_features_light_up():
         async with rig() as (fake, panel, page):
             p = await page()
             hello = p.of("hello")[0]
+            assert hello["gripper_closed"] == 0.9
             assert hello["features"]["arm"]["ok"]
             assert not hello["features"]["recover_joint_limits"]["ok"]
             t0 = time.monotonic()

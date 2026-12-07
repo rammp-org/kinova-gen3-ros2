@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Panel: "Close gripper" closes to 90 %, not 100 % (new parameter `gripper_closed_position`,
+  default 0.9). On Snorlax the foam pads meet at 90 %; 100 % squeezed them into the
+  fingers and broke one. The slider and "Open gripper" are unchanged. *Do:* nothing; set
+  the parameter for a gripper with other pads.
+
 ## 2.2.0 — 2026-12-05
 
 A minor release. `GoToPreset` serves `orientation_hold` (`HOLD_LEVEL`), so a held

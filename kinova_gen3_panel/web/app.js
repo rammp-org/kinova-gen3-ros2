@@ -211,7 +211,7 @@ const gripTarget = $('gripTarget');
 gripTarget.oninput = () => { $('gripTargetVal').textContent = `${gripTarget.value} %`; };
 $('gripMove').onclick = e => cmd(e.currentTarget, { t: 'gripper', position: gripTarget.value / 100 }, 'Moving');
 $('gripOpen').onclick = e => cmd(e.currentTarget, { t: 'gripper', position: 0 }, 'Opening');
-$('gripClose').onclick = e => cmd(e.currentTarget, { t: 'gripper', position: 1 }, 'Closing');
+$('gripClose').onclick = e => cmd(e.currentTarget, { t: 'gripper', position: hello ? hello.gripper_closed : 0.9 }, 'Closing');
 const scaleTarget = $('scaleTarget');
 scaleTarget.oninput = () => { $('scaleTargetVal').textContent = `${scaleTarget.value} %`; scaleTarget.dataset.touched = '1'; };
 $('scaleSet').onclick = e => cmd(e.currentTarget, { t: 'speed_scale', value: scaleTarget.value / 100 }, 'Setting');

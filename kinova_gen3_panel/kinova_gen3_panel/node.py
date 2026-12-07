@@ -111,6 +111,9 @@ PARAMS = {
     "idle_release_s": 60.0,
     "discovery_period_s": 3.0,
     "arm_node": "/kinova_gen3_node",
+    # What the page's Close button sends: 0.9 is where the foam pads meet on Snorlax;
+    # 1.0 squeezes them into the fingers.
+    "gripper_closed_position": 0.9,
 }
 
 
@@ -398,6 +401,9 @@ class ArmPanel(Node):
             "caps": CAPS,
             "modes": list(modes.MODES),
             "presets": list(self._presets),
+            "gripper_closed": min(
+                1.0, max(0.0, float(self.p["gripper_closed_position"]))
+            ),
             "urdf": self._urdf,
             "collision_model": self._collision,
         }

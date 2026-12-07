@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -123,6 +124,38 @@ protected:
   virtual void start_plan(const typename ActionT::Goal &goal,
                           CuroboPlanClient::FeedbackCb on_fb,
                           CuroboPlanClient::DoneCb on_done) = 0;
+  // Whether the arm, measured at `q`, is already where `goal` asks it to go.
+  // Such a goal is not planned at all -- see handle_accepted. False where
+  // only the planner can tell (the multi-target actions).
+  virtual bool already_there(const typename ActionT::Goal &,
+                             const std::vector<double> & /*q*/) {
+    return false;
+  }
+  // How close, on every joint, the arm must be to a joint-space target to
+  // count as already there (#98). 0.01 rad (0.6 deg) is a starting value: it
+  // should sit just above the error the arm comes to rest with after a GoTo,
+  // which is larger in impedance mode than in position mode.
+  static constexpr double kAtGoalTolRad = 0.01;
+  // How slow every joint must be for the arm to count as at rest there.
+  // 0.05 rad/s (2.9 deg/s) is a starting value: above the velocity a
+  // stationary arm reports, below any commanded motion.
+  static constexpr double kAtRestRadPerS = 0.05;
+  // Whether measured `q` is at the joint-space `target`. The difference is
+  // taken modulo 2 pi: the transport reports a continuous joint wrapped into
+  // (-pi, pi], while a target may name the same angle unwrapped (home's joint
+  // 3 is 3.142, which reads -3.1412). Folding the bounded joints too is
+  // harmless: their limits span less than a turn, so no reachable target is
+  // 2 pi from the arm.
+  static bool at_joints(const std::vector<double> &q,
+                        const std::vector<double> &target) {
+    if (target.size() != q.size())
+      return false;
+    for (size_t i = 0; i < q.size(); ++i)
+      if (!(std::abs(std::remainder(q[i] - target[i], 2.0 * M_PI)) <=
+            kAtGoalTolRad))
+        return false;
+    return true;
+  }
   // A reason a SUCCESSFUL plan must not be executed (settles PLANNING_FAILED),
   // or nullopt. Runs before the plan reaches the supervisor.
   virtual std::optional<std::string>
@@ -215,12 +248,14 @@ private:
   rclcpp_action::CancelResponse handle_cancel(std::shared_ptr<GoalHandle> gh) {
     const GoalId id = gh->get_goal_id();
     bool executing = false;
+    bool planning = false;
     kinova::interface::Token token{};
     {
       std::lock_guard<std::mutex> l(m_);
       auto it = goals_.find(id);
       if (it != goals_.end()) {
         executing = it->second.executing;
+        planning = it->second.planning;
         token = it->second.token;
         it->second.cancel_requested = true;
       }
@@ -231,14 +266,16 @@ private:
       if (sink_)
         sink_->on_trajectory_cancel(
             {id, token}); // Supervisor -> kPreempted -> settle()
-    } else {
-      // Still planning, OR mid-handover. planner_.cancel() covers the first;
-      // the second is covered by start_execution() re-reading cancel_requested
-      // AFTER on_trajectory_accepted, because a cancel delivered before the
-      // supervisor owns the goal drains against nothing on its single FIFO
-      // inbox.
+    } else if (planning) {
+      // The planner is shared and its cancel() stops whatever plan is in
+      // flight, so a goal that has none of its own must not call it. (A goal
+      // that has one can still stop another's in a narrow race: #8.)
       planner_.cancel();
     }
+    // Otherwise mid-handover: a plan that has come back, or a hold. That is
+    // covered by start_execution() re-reading cancel_requested AFTER
+    // on_trajectory_accepted, because a cancel delivered before the supervisor
+    // owns the goal drains against nothing on its single FIFO inbox.
     return rclcpp_action::CancelResponse::ACCEPT;
   }
 
@@ -248,9 +285,49 @@ private:
       std::lock_guard<std::mutex> l(m_);
       goals_[id] = Goal{gh, false, false, gh->get_goal()->token};
     }
+    // Already at the goal: there is nothing to plan, and cuRobo answers a
+    // start == goal request with a loop out and back (#98). Only the planner
+    // is skipped. The supervisor is handed a hold at the measured
+    // configuration exactly as it is handed a plan, so such a goal is still
+    // refused for a faulted arm, an open stream or a missing token, still
+    // preempts a running goal, and still switches the control mode.
+    //
+    // A hold is for an arm at rest: it pins the arm at this one sample, and an
+    // arm moving through the goal on another trajectory would be pulled back
+    // to it, so that one is planned for as before. The stamp is checked on
+    // this same read because on_query_state answers a failed read with a
+    // default state, which must not pass for an arm standing at zero. The
+    // speed is compared joint by joint so that a NaN fails it.
+    const kinova::interface::ArmState s = sink_->on_query_state();
+    if (s.stamp_s > 0.0 && (s.qd.array().abs() <= kAtRestRadPerS).all()) {
+      const std::vector<double> q(s.q.data(), s.q.data() + s.q.size());
+      if (already_there(*gh->get_goal(), q)) {
+        // As on_plan_done does for a plan: a goal canceled by now is not
+        // handed over, since the supervisor would preempt for it.
+        if (gh->is_canceling()) {
+          settle_local(gh, kinova::interface::result_code::kPreempted,
+                       "canceled before the hold");
+          erase(id);
+          return;
+        }
+        RCLCPP_INFO(node_->get_logger(),
+                    "already at the goal: holding, not planning");
+        trajectory_msgs::msg::JointTrajectory hold;
+        hold.points.resize(1);
+        hold.points[0].positions = q;
+        start_execution(id, gh, hold);
+        return;
+      }
+    }
     auto planning = std::make_shared<typename ActionT::Feedback>();
     planning->phase = "planning";
     gh->publish_feedback(planning);
+    {
+      std::lock_guard<std::mutex> l(m_);
+      auto it = goals_.find(id);
+      if (it != goals_.end())
+        it->second.planning = true;
+    }
 
     start_plan(
         *gh->get_goal(),
@@ -274,8 +351,6 @@ private:
   }
 
   void on_plan_done(GoalId id, CuroboPlanClient::Outcome outcome) {
-    using kinova::interface::result_code::kContactStop;
-    using kinova::interface::result_code::kInvalidGoal;
     using kinova::interface::result_code::kPlanningFailed;
     using kinova::interface::result_code::kPreempted;
     std::shared_ptr<GoalHandle> gh;
@@ -285,6 +360,7 @@ private:
       if (it == goals_.end())
         return;
       gh = it->second.gh;
+      it->second.planning = false;
     }
 
     if (!outcome.ok) {
@@ -339,12 +415,22 @@ private:
       return;
     }
 
+    start_execution(id, gh, outcome.trajectory);
+  }
+
+  // Hand `trajectory` to the supervisor as goal `id`'s motion: a plan that
+  // passed on_plan_done's checks, or handle_accepted's hold.
+  void
+  start_execution(const GoalId &id, std::shared_ptr<GoalHandle> gh,
+                  const trajectory_msgs::msg::JointTrajectory &trajectory) {
+    using kinova::interface::result_code::kContactStop;
+    using kinova::interface::result_code::kInvalidGoal;
     // Impedance GoTo = plan with cuRobo exactly as a position GoTo, execute
     // the plan compliantly. Only the execution mode and its gains change.
-    kinova::interface::TrajectoryGoal tg = to_trajectory_goal(
-        outcome.trajectory, execution_speed_scale(*gh->get_goal()),
-        to_control_mode(gh->get_goal()->control_mode),
-        to_impedance_gains(gh->get_goal()->gains));
+    kinova::interface::TrajectoryGoal tg =
+        to_trajectory_goal(trajectory, execution_speed_scale(*gh->get_goal()),
+                           to_control_mode(gh->get_goal()->control_mode),
+                           to_impedance_gains(gh->get_goal()->gains));
     tg.path_tolerance = kinova::JointVec::Constant(
         tg.control_mode == kinova::interface::ControlModeKind::kImpedance
             ? kGotoPathTolImpedanceRad
@@ -439,11 +525,14 @@ private:
   // token: the goal's arbitration capability, kept so cancel can replay it. A
   // ROS action cancel carries no payload, so a cancel with a zero token would
   // be REFUSED by the Arbiter under kEnforced and the motion would run on.
+  // planning: this goal's plan is in flight, so a cancel of it is the
+  // planner's to stop.
   struct Goal {
     std::shared_ptr<GoalHandle> gh;
     bool executing = false;
     bool cancel_requested = false;
     kinova::interface::Token token{};
+    bool planning = false;
   };
   std::mutex m_;
   std::map<GoalId, Goal> goals_;

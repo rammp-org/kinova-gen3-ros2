@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <chrono>
+#include <cmath>
 #include <future>
 #include <limits>
 #include <thread>
@@ -307,4 +308,30 @@ TEST_F(GotoJointConfigTest, AnUnusableSpeedScaleIsRefused) {
   for (double bad : {0.0, 1.5, std::numeric_limits<double>::quiet_NaN()})
     EXPECT_EQ(send_and_get_code(node, kTarget, bad), kGoalRejected) << bad;
   EXPECT_FALSE(sup.got_goal);
+}
+
+// #98: a target the arm is already at is held, not planned. Joint 3 reads
+// wrapped into (-pi, pi], as the transport reports a continuous joint.
+TEST_F(GotoJointConfigTest, AlreadyAtTheTargetIsHeldNotPlanned) {
+  auto node = std::make_shared<rclcpp::Node>("goto_jc_there");
+  kinova_gen3_ros2::test::FakeCuroboServer fake(node, /*succeed=*/true,
+                                                /*n_points=*/3);
+  auto grp = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  kinova_gen3_ros2::CuroboPlanClient planner(node, grp);
+  DummyPort dummy;
+  kinova_gen3_ros2::GoalRouter router(dummy);
+  kinova_gen3_ros2::GoToJointConfigServer server(
+      node, router, planner, grp, kinova_gen3_ros2::test::kArmJointNames);
+  FakeSupervisor sup(router);
+  server.set_command_sink(&sup);
+  rclcpp::executors::MultiThreadedExecutor ex;
+  ex.add_node(node);
+  SpinThread spin(ex);
+  sup.q << 0.0, 0.262, 3.142 - 2.0 * M_PI, -2.269, 0.0, 0.96, 1.571;
+
+  EXPECT_EQ(send_and_get_code(node, kTarget), result_code::kSuccessful);
+  EXPECT_TRUE(fake.joint_holds_seen().empty()); // the planner was never asked
+  ASSERT_TRUE(sup.got_goal);
+  ASSERT_EQ(sup.last_goal.trajectory.points.size(), 1u);
+  EXPECT_EQ(sup.last_goal.trajectory.points[0].q, sup.q);
 }

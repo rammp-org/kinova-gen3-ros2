@@ -7,7 +7,8 @@
   back; now the planner is skipped and the arm holds where it is when it is at rest and
   every joint is within 0.01 rad of a joint-space target, or the tool (`arm_tool_frame`)
   is within 2 mm and 0.01 rad of a pose target. The goal still goes through the supervisor and returns
-  `SUCCESSFUL` at once. A `go_to_ee_pose` goal whose pose is already met is not moved to
+  `SUCCESSFUL` with no planning phase. Canceling a GoTo goal that has no plan in
+  flight no longer cancels the plan another GoTo goal is waiting on. A `go_to_ee_pose` goal whose pose is already met is not moved to
   its `preferred_joints`. *Do:* nothing.
 
 ## 2.2.0 — 2026-12-05

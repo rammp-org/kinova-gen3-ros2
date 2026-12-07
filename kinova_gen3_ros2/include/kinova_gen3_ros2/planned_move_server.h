@@ -248,12 +248,14 @@ private:
   rclcpp_action::CancelResponse handle_cancel(std::shared_ptr<GoalHandle> gh) {
     const GoalId id = gh->get_goal_id();
     bool executing = false;
+    bool planning = false;
     kinova::interface::Token token{};
     {
       std::lock_guard<std::mutex> l(m_);
       auto it = goals_.find(id);
       if (it != goals_.end()) {
         executing = it->second.executing;
+        planning = it->second.planning;
         token = it->second.token;
         it->second.cancel_requested = true;
       }
@@ -264,14 +266,15 @@ private:
       if (sink_)
         sink_->on_trajectory_cancel(
             {id, token}); // Supervisor -> kPreempted -> settle()
-    } else {
-      // Still planning, OR mid-handover. planner_.cancel() covers the first;
-      // the second is covered by start_execution() re-reading cancel_requested
-      // AFTER on_trajectory_accepted, because a cancel delivered before the
-      // supervisor owns the goal drains against nothing on its single FIFO
-      // inbox.
+    } else if (planning) {
+      // The planner is shared and its cancel() stops whatever plan is in
+      // flight, so only a goal whose own plan that is may call it.
       planner_.cancel();
     }
+    // Otherwise mid-handover: a plan that has come back, or a hold. That is
+    // covered by start_execution() re-reading cancel_requested AFTER
+    // on_trajectory_accepted, because a cancel delivered before the supervisor
+    // owns the goal drains against nothing on its single FIFO inbox.
     return rclcpp_action::CancelResponse::ACCEPT;
   }
 
@@ -292,9 +295,10 @@ private:
     // arm moving through the goal on another trajectory would be pulled back
     // to it, so that one is planned for as before. The stamp is checked on
     // this same read because on_query_state answers a failed read with a
-    // default state, which must not pass for an arm standing at zero.
+    // default state, which must not pass for an arm standing at zero. The
+    // speed is compared joint by joint so that a NaN fails it.
     const kinova::interface::ArmState s = sink_->on_query_state();
-    if (s.stamp_s > 0.0 && s.qd.cwiseAbs().maxCoeff() <= kAtRestRadPerS) {
+    if (s.stamp_s > 0.0 && (s.qd.array().abs() <= kAtRestRadPerS).all()) {
       const std::vector<double> q(s.q.data(), s.q.data() + s.q.size());
       if (already_there(*gh->get_goal(), q)) {
         RCLCPP_INFO(node_->get_logger(),
@@ -309,6 +313,12 @@ private:
     auto planning = std::make_shared<typename ActionT::Feedback>();
     planning->phase = "planning";
     gh->publish_feedback(planning);
+    {
+      std::lock_guard<std::mutex> l(m_);
+      auto it = goals_.find(id);
+      if (it != goals_.end())
+        it->second.planning = true;
+    }
 
     start_plan(
         *gh->get_goal(),
@@ -341,6 +351,7 @@ private:
       if (it == goals_.end())
         return;
       gh = it->second.gh;
+      it->second.planning = false;
     }
 
     if (!outcome.ok) {
@@ -505,11 +516,14 @@ private:
   // token: the goal's arbitration capability, kept so cancel can replay it. A
   // ROS action cancel carries no payload, so a cancel with a zero token would
   // be REFUSED by the Arbiter under kEnforced and the motion would run on.
+  // planning: this goal's plan is in flight, so a cancel of it is the
+  // planner's to stop.
   struct Goal {
     std::shared_ptr<GoalHandle> gh;
     bool executing = false;
     bool cancel_requested = false;
     kinova::interface::Token token{};
+    bool planning = false;
   };
   std::mutex m_;
   std::map<GoalId, Goal> goals_;

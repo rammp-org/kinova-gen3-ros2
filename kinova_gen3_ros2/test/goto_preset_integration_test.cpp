@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <future>
@@ -368,6 +369,157 @@ TEST_F(GotoPresetTest, AlreadyAtThePresetIsStillTheSupervisorsToRefuse) {
 
   EXPECT_EQ(send_and_get_code(node, "home"), result_code::kInvalidGoal);
   EXPECT_TRUE(fake.joint_holds_seen().empty());
+}
+
+// A reading with a non-finite velocity says nothing about the arm being at
+// rest, so it does not qualify a hold.
+TEST_F(GotoPresetTest, ANonFiniteVelocityIsStillPlanned) {
+  auto node = std::make_shared<rclcpp::Node>("goto_preset_nan_qd");
+  kinova_gen3_ros2::test::FakeCuroboServer fake(node, /*succeed=*/true,
+                                                /*n_points=*/3);
+  auto grp = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  kinova_gen3_ros2::CuroboPlanClient planner(node, grp);
+  DummyPort dummy;
+  kinova_gen3_ros2::GoalRouter router(dummy);
+  kinova_gen3_ros2::GoToPresetServer server(
+      node, router, planner, grp, test_registry(),
+      kinova_gen3_ros2::test::kArmJointNames);
+  FakeSupervisor sup(router);
+  server.set_command_sink(&sup);
+  rclcpp::executors::MultiThreadedExecutor ex;
+  ex.add_node(node);
+  SpinThread spin(ex);
+  sup.q << 0.0, 0.262, 3.142 - 2.0 * M_PI, -2.269, 0.0, 0.96, 1.571;
+  sup.qd(1) = std::numeric_limits<double>::quiet_NaN();
+
+  EXPECT_EQ(send_and_get_code(node, "home"), result_code::kSuccessful);
+  EXPECT_EQ(fake.joint_holds_seen().size(), 1u);
+  EXPECT_EQ(sup.last_goal.trajectory.points.size(), 3u);
+}
+
+namespace {
+// FakeSupervisor, but the first goal waits inside the admission check until
+// the test releases it: pins a cancel to the window before the server marks
+// the goal as executing.
+struct GatedSupervisor : public FakeSupervisor {
+  using FakeSupervisor::FakeSupervisor;
+  std::promise<void> in_goal;
+  std::shared_future<void> release;
+  std::atomic<bool> gated{true};
+  GoalResponse on_trajectory_goal(const TrajectoryGoal &g) override {
+    if (gated.exchange(false)) {
+      in_goal.set_value();
+      release.wait();
+    }
+    return FakeSupervisor::on_trajectory_goal(g);
+  }
+};
+} // namespace
+
+// The planner client is shared and its cancel() stops whatever plan is in
+// flight. A hold never asked for a plan, so canceling one must leave the plan
+// another goal is waiting on alone.
+TEST_F(GotoPresetTest, CancelingAHoldLeavesAnotherGoalsPlanAlone) {
+  using PlanToJoints = rammp_curobo_interfaces::action::PlanToJoints;
+  using PlanHandle = rclcpp_action::ServerGoalHandle<PlanToJoints>;
+  using ClientHandle = rclcpp_action::ClientGoalHandle<GoToPreset>;
+  auto node = std::make_shared<rclcpp::Node>("goto_preset_hold_cancel");
+  auto grp = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  // A planner that takes a plan, answers when the test says so, and honours a
+  // cancel meanwhile. FakeCuroboServer plans inside its callback, where a held
+  // plan holds off its own cancel too.
+  std::promise<std::shared_ptr<PlanHandle>> plan_taken;
+  auto planner_server = rclcpp_action::create_server<PlanToJoints>(
+      node, "/rammp_curobo/plan_to_joints",
+      [](const rclcpp_action::GoalUUID &,
+         std::shared_ptr<const PlanToJoints::Goal>) {
+        return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+      },
+      [](std::shared_ptr<PlanHandle>) {
+        return rclcpp_action::CancelResponse::ACCEPT;
+      },
+      [&](std::shared_ptr<PlanHandle> gh) { plan_taken.set_value(gh); },
+      rcl_action_server_get_default_options(), grp);
+  kinova_gen3_ros2::CuroboPlanClient planner(node, grp);
+  DummyPort dummy;
+  kinova_gen3_ros2::GoalRouter router(dummy);
+  auto registry = test_registry();
+  registry["away"] = {0.5, 0.262, 3.142, -2.269, 0.0, 0.96, 1.571};
+  kinova_gen3_ros2::GoToPresetServer server(
+      node, router, planner, grp, registry,
+      kinova_gen3_ros2::test::kArmJointNames);
+  GatedSupervisor sup(router);
+  std::promise<void> release;
+  sup.release = release.get_future().share();
+  server.set_command_sink(&sup);
+  rclcpp::executors::MultiThreadedExecutor ex;
+  ex.add_node(node);
+  SpinThread spin(ex);
+  sup.q << 0.0, 0.262, 3.142 - 2.0 * M_PI, -2.269, 0.0, 0.96, 1.571; // at home
+
+  auto client =
+      rclcpp_action::create_client<GoToPreset>(node, "go_to_preset", grp);
+  ASSERT_TRUE(client->wait_for_action_server(5s));
+  std::promise<int> away_code;
+  std::promise<rclcpp_action::ResultCode> home_status;
+  rclcpp_action::Client<GoToPreset>::SendGoalOptions away_opts, home_opts;
+  away_opts.result_callback = [&](const ClientHandle::WrappedResult &wr) {
+    away_code.set_value(wr.result ? wr.result->error_code : kNoResult);
+  };
+  home_opts.result_callback = [&](const ClientHandle::WrappedResult &wr) {
+    home_status.set_value(wr.code);
+  };
+
+  // A move to `away`, left planning.
+  GoToPreset::Goal away;
+  away.preset_name = "away";
+  away.speed_scale = 1.0;
+  auto away_gh = client->async_send_goal(away, away_opts);
+  ASSERT_EQ(away_gh.wait_for(5s), std::future_status::ready);
+  ASSERT_TRUE(away_gh.get());
+  auto plan_future = plan_taken.get_future();
+  ASSERT_EQ(plan_future.wait_for(5s), std::future_status::ready);
+  auto plan = plan_future.get();
+
+  // `home`, where the arm is: a hold, canceled before it is executing.
+  GoToPreset::Goal home;
+  home.preset_name = "home";
+  home.speed_scale = 1.0;
+  auto home_gh = client->async_send_goal(home, home_opts);
+  ASSERT_EQ(home_gh.wait_for(5s), std::future_status::ready);
+  ASSERT_TRUE(home_gh.get());
+  ASSERT_EQ(sup.in_goal.get_future().wait_for(5s), std::future_status::ready);
+  auto cancel = client->async_cancel_goal(home_gh.get());
+  ASSERT_EQ(cancel.wait_for(5s), std::future_status::ready);
+
+  // Time for a cancel wrongly passed on to the planner to arrive.
+  for (int i = 0; i < 30 && !plan->is_canceling(); ++i)
+    std::this_thread::sleep_for(10ms);
+  EXPECT_FALSE(plan->is_canceling());
+  release.set_value();
+
+  auto planned = std::make_shared<PlanToJoints::Result>();
+  planned->success = !plan->is_canceling();
+  planned->trajectory.joint_names = kinova_gen3_ros2::test::kArmJointNames;
+  for (int k = 0; k < 3; ++k) {
+    trajectory_msgs::msg::JointTrajectoryPoint p;
+    p.positions = plan->get_goal()->start_joints;
+    p.positions[0] += 0.01 * k;
+    p.velocities.assign(7, 0.0);
+    p.time_from_start.nanosec = 20000000u * (k + 1);
+    planned->trajectory.points.push_back(p);
+  }
+  if (plan->is_canceling())
+    plan->canceled(planned);
+  else
+    plan->succeed(planned);
+
+  auto away_result = away_code.get_future();
+  ASSERT_EQ(away_result.wait_for(5s), std::future_status::ready);
+  EXPECT_EQ(away_result.get(), result_code::kSuccessful);
+  auto home_result = home_status.get_future();
+  ASSERT_EQ(home_result.wait_for(5s), std::future_status::ready);
+  EXPECT_EQ(home_result.get(), rclcpp_action::ResultCode::CANCELED);
 }
 
 // `home` and `rest` are the names callers code against: a stock node has both,

@@ -50,16 +50,17 @@ holding something" is backwards.
 
 ## Subscribes
 
-| Topic                      | Type                            | Required | Meaning                                                                                                                                                                                       |
-| -------------------------- | ------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/arm/robot_description`   | `std_msgs/String`               | **yes**  | The arm's model (URDF), latched, from `arm_state_publisher`. Read once at startup (30 s timeout, then exit 1); a different model published later logs an ERROR until the driver is restarted. |
-| `/estop`                   | `rammp_common_interfaces/EStop` | no       | Broadcast stop. Any node may publish. Volatile, deliberately. See [The e-stop](#the-e-stop).                                                                                                  |
-| `/setpoint/joint_position` | `JointSetpoint`                 | no       | Joint angles, rad                                                                                                                                                                             |
-| `/setpoint/joint_velocity` | `JointSetpoint`                 | no       | Joint rates, rad/s                                                                                                                                                                            |
-| `/setpoint/joint_torque`   | `JointSetpoint`                 | no       | Joint torques, N·m                                                                                                                                                                            |
-| `/setpoint/pose`           | `PoseSetpoint`                  | no       | Tool pose, `arm_mount`                                                                                                                                                                        |
-| `/setpoint/twist`          | `TwistSetpoint`                 | no       | Tool twist, `arm_mount` axes                                                                                                                                                                  |
-| `/setpoint/gripper`        | `GripperSetpoint`               | no       | `position`, `speed`, `force`                                                                                                                                                                  |
+| Topic                      | Type                            | Required | Meaning                                                                                                                                                                                                                                      |
+| -------------------------- | ------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/arm/robot_description`   | `std_msgs/String`               | **yes**  | The arm's model (URDF), latched, from `arm_state_publisher`. Read once at startup (30 s timeout, then exit 1); a different model published later logs an ERROR until the driver is restarted.                                                |
+| `/estop`                   | `rammp_common_interfaces/EStop` | no       | Broadcast stop. Any node may publish. Volatile, deliberately. See [The e-stop](#the-e-stop).                                                                                                                                                 |
+| `/reset`                   | `std_msgs/Empty`                | no       | Puts the contact thresholds back on the `default` profile. Any node may publish; no token. The orchestrator publishes it on start and after every action. See [Contact stops](#contact-stops). Not subscribed with `contact_detection:=off`. |
+| `/setpoint/joint_position` | `JointSetpoint`                 | no       | Joint angles, rad                                                                                                                                                                                                                            |
+| `/setpoint/joint_velocity` | `JointSetpoint`                 | no       | Joint rates, rad/s                                                                                                                                                                                                                           |
+| `/setpoint/joint_torque`   | `JointSetpoint`                 | no       | Joint torques, N·m                                                                                                                                                                                                                           |
+| `/setpoint/pose`           | `PoseSetpoint`                  | no       | Tool pose, `arm_mount`                                                                                                                                                                                                                       |
+| `/setpoint/twist`          | `TwistSetpoint`                 | no       | Tool twist, `arm_mount` axes                                                                                                                                                                                                                 |
+| `/setpoint/gripper`        | `GripperSetpoint`               | no       | `position`, `speed`, `force`                                                                                                                                                                                                                 |
 
 Setpoints are absolute and latest-wins, best-effort depth 1. A setpoint applies only
 while a matching stream session is open and its token matches.
@@ -205,6 +206,22 @@ payload heavy enough to show in `r` (a filled container), scooping, pressing a u
 onto a plate. `PROFILE_CUSTOM` is how thresholds are tuned live on the arm. The named
 profiles and the ceiling are startup parameters and change only with a restart: a ROS
 parameter set carries no token, so a live edit would let any process retune the arm.
+
+**`/reset`.** A message on `/reset` (`std_msgs/Empty`, which the orchestrator publishes
+once it has started and after every engine execution) puts the thresholds back on
+`default`, so a setting a client left behind does not outlive its action. It changes
+nothing else: a contact stop stays latched until `/clear_faults`. With the thresholds
+already on `default` it does nothing. The message carries no token and the reset is
+**not token-gated**: any node may publish it, it applies under
+`arbitration_mode:=enforced` and while e-stopped, and it replaces whatever the owner
+set, `sensitive` included. A client that needs its thresholds across a `/reset` sets
+them again afterwards. A `/reset` takes effect when the arm node handles it, and
+nothing orders that against `/set_contact_thresholds`: the reset published after one
+action can be handled after the next action has set its own thresholds, and drops
+them. Nothing replays or acknowledges a `/reset`: an arm node
+that has not yet discovered the orchestrator when it publishes its start-up message
+misses that one, and the next comes after the next execution. Whether this stays ungated is
+[#101](https://github.com/rammp-org/kinova-gen3-ros2/issues/101).
 
 **`observe` and `off`.** `contact_detection:=observe` runs the detector and reports
 would-be trips (counted in the `Contact detection` summary and `would_trips`, `phase`

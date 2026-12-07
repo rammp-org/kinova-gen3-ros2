@@ -11,6 +11,15 @@
   planning (a hold, or a plan already back from the planner) no longer cancels the plan
   another GoTo goal is waiting on. A `go_to_ee_pose` goal whose pose is already met is not moved to
   its `preferred_joints`. *Do:* nothing.
+- The node subscribes to `/reset` (`std_msgs/Empty`) and puts the contact thresholds back
+  on the `default` profile when a message arrives (#100), so thresholds a client set
+  with `/set_contact_thresholds` and never restored do not outlive its action. The
+  orchestrator publishes `/reset` once it has started and after every engine execution.
+  The reset is not token-gated: any node may publish it, and it applies under
+  `arbitration_mode:=enforced` (#101 revisits that). Not subscribed with
+  `contact_detection:=off`.
+  *Do:* add `/reset` to the arm node's `subscribes` in a deployment manifest. A client
+  that needs its thresholds across a `/reset` has to set them again afterwards.
 
 ## 2.2.0 — 2026-12-05
 

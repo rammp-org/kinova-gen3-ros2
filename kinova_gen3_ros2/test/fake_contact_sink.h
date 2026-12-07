@@ -41,13 +41,19 @@ struct FakeContactSink : public kinova::interface::CommandSink {
     state.status.theta = theta;
     return {true, "", state.profile, theta};
   }
+  std::size_t queries = 0; // on_query_contact calls
   kinova::interface::ContactState on_query_contact() override {
     std::lock_guard<std::mutex> l(m);
+    ++queries;
     return state;
   }
   std::size_t set_count() const {
     std::lock_guard<std::mutex> l(m);
     return sets.size();
+  }
+  std::size_t query_count() const {
+    std::lock_guard<std::mutex> l(m);
+    return queries;
   }
 
   // The rest of CommandSink, unused here.

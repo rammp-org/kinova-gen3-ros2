@@ -327,3 +327,85 @@ def test_unchecked_limits_while_connecting_is_unreachable():
         case_of(diag.link_connecting(), diag.contact_armed(), diag.limits_unchecked())
         is Case.UNREACHABLE
     )
+
+
+# diagnostic_updater's "Node starting up": OK, but not a reading of the arm.
+
+TASKS = ["Arm link", "Contact detection", "Joint limits"]
+
+
+def with_placeholders(statuses, *tasks):
+    """`statuses` with the named tasks still at "Node starting up"."""
+    kept = [s for s in statuses if not any(s["name"].endswith(t) for t in tasks)]
+    return kept + [diag.starting_up(t) for t in tasks]
+
+
+def test_startup_placeholders_are_waiting_never_healthy():
+    assert case_of(*diag.all_starting_up()) is Case.UNREACHABLE
+
+
+@pytest.mark.parametrize("task", TASKS)
+def test_one_placeholder_beside_real_healthy_tasks_is_waiting(task):
+    assert case_of(*with_placeholders(diag.healthy(), task)) is Case.UNREACHABLE
+
+
+@pytest.mark.parametrize("real", TASKS)
+def test_one_real_healthy_task_beside_placeholders_is_waiting(real):
+    others = [t for t in TASKS if t != real]
+    assert case_of(*with_placeholders(diag.healthy(), *others)) is Case.UNREACHABLE
+
+
+def test_a_status_without_the_tasks_own_key_is_a_placeholder():
+    # OK and carrying values, but not the ones the task always publishes.
+    odd = dict(diag.starting_up("Joint limits"), values={"hardware": "kinova_gen3"})
+    assert case_of(diag.link_running(), diag.contact_armed(), odd) is Case.UNREACHABLE
+
+
+@pytest.mark.parametrize(
+    "reason, case",
+    [
+        ("the arm reports a fault", Case.ARM_FAULT),
+        ("fault persists after clear", Case.FAULT_PERSISTS),
+        ("the base left low-level servoing", Case.TAKEN_OVER),
+        ("connection lost: UDP timeout", Case.CONNECTION_DROPPED),
+    ],
+)
+@pytest.mark.parametrize(
+    "placeholders",
+    [["Contact detection"], ["Joint limits"], ["Contact detection", "Joint limits"]],
+)
+def test_a_real_link_fault_shows_beside_placeholders(reason, case, placeholders):
+    statuses = [diag.link_faulted(reason), diag.contact_armed(), diag.limits_within()]
+    assert case_of(*with_placeholders(statuses, *placeholders)) is case
+    assert panel_for(case, first=True)["buttons"][0]["button_id"] == BUTTON_ID
+
+
+def test_a_real_contact_stop_shows_beside_a_limits_placeholder():
+    statuses = [diag.link_running(), diag.contact_stopped(), diag.limits_within()]
+    assert case_of(*with_placeholders(statuses, "Joint limits")) is Case.CONTACT_STOP
+
+
+@pytest.mark.parametrize("placeholders", [["Arm link"], ["Arm link", "Joint limits"]])
+def test_a_real_contact_stop_without_a_link_reading_is_not_read_as_live(placeholders):
+    pressing = diag.contact_stopped("[0.10, 6.20, 0.30, 0.10, 0.05, 0.02, 0.01]")
+    statuses = with_placeholders(
+        [diag.link_running(), pressing, diag.limits_within()], *placeholders
+    )
+    assert case_of(*statuses) is Case.CONTACT_AND_FAULT
+    assert not still_pressing(health_from_diagnostics(statuses))
+
+
+def test_a_connecting_link_beside_placeholders_is_unreachable():
+    statuses = [diag.link_connecting(), diag.contact_stopped(), diag.limits_within()]
+    assert (
+        case_of(*with_placeholders(statuses, "Contact detection", "Joint limits"))
+        is Case.UNREACHABLE
+    )
+
+
+def test_out_of_limits_waits_for_the_contact_task():
+    # /recover_joint_limits is refused on a contact stop, and that is unknown.
+    statuses = [diag.link_running(), diag.contact_armed(), diag.limits_out()]
+    assert (
+        case_of(*with_placeholders(statuses, "Contact detection")) is Case.UNREACHABLE
+    )

@@ -3,7 +3,10 @@
 Pure (no ROS). The kinova node publishes three diagnostics tasks this reads:
 `Arm link`, `Contact detection` and `Joint limits` (docs/interface.md). A task
 that has not been seen counts as "waiting for the arm", never as healthy, and
-so do joint limits the driver has not checked on this run's feedback.
+so do joint limits the driver has not checked on this run's feedback. A task
+still at diagnostic_updater's "Node starting up" has not been seen either. A
+fault or a contact stop that a task did report stays visible beside tasks that
+have not reported.
 """
 
 from __future__ import annotations
@@ -14,6 +17,12 @@ from enum import Enum
 OK, WARN, ERROR, STALE = 0, 1, 2, 3
 
 LINK, CONTACT, LIMITS = "Arm link", "Contact detection", "Joint limits"
+
+# A value each task publishes on every real update. diagnostic_updater
+# announces a task as OK "Node starting up", with no values, from the moment it
+# is added until that first update: a status without its key is that
+# placeholder, not a reading of the arm.
+_OWN_KEY = {LINK: "link_state", CONTACT: "phase", LIMITS: "state"}
 
 BUTTON_ID = "recover"
 MOTION_STOPPED_ID = "motion_stopped"
@@ -45,13 +54,17 @@ def _matches(name: str, task: str) -> bool:
 
 
 def health_from_diagnostics(statuses: list[dict]) -> ArmHealth:
-    """`statuses`: the latest `{name, level, message, values}` per task."""
+    """`statuses`: the latest `{name, level, message, values}` per task. A
+    task whose latest status is the startup placeholder reads as not seen."""
     found = {}
     for s in statuses:
         for task in (LINK, CONTACT, LIMITS):
             if _matches(s["name"], task):
-                found[task] = Task(
-                    _level(s["level"]), s["message"], dict(s.get("values", {}))
+                values = dict(s.get("values", {}))
+                found[task] = (
+                    Task(_level(s["level"]), s["message"], values)
+                    if _OWN_KEY[task] in values
+                    else None
                 )
     return ArmHealth(found.get(LINK), found.get(CONTACT), found.get(LIMITS))
 
@@ -80,21 +93,30 @@ _FAULT_REASONS = [
 
 
 def classify(h: ArmHealth) -> Case:
-    if h.link is None or h.contact is None or h.limits is None:
+    # A task that has not reported (None) is never read as healthy, but it does
+    # not hide what the others did report: a contact stop and a link fault are
+    # decided before anything asks for the tasks they do not depend on.
+    if h.link is not None and (
+        h.link.level == STALE or h.link.values.get("link_state") == "connecting"
+    ):
         return Case.UNREACHABLE
-    if h.link.level == STALE or h.link.values.get("link_state") == "connecting":
-        return Case.UNREACHABLE
-    if h.contact.level == ERROR:
+    if h.contact is not None and h.contact.level == ERROR:
         # The contact observer only runs while the link does. With the link
         # faulted its reading is frozen at the end of the last run, so this is
-        # not a contact stop whose residual can be trusted.
-        return Case.CONTACT_STOP if h.link.level == OK else Case.CONTACT_AND_FAULT
+        # not a contact stop whose residual can be trusted. Nor is it with no
+        # word from the link at all.
+        running = h.link is not None and h.link.level == OK
+        return Case.CONTACT_STOP if running else Case.CONTACT_AND_FAULT
+    if h.link is None:
+        return Case.UNREACHABLE
     if h.link.level != OK:
         reason = h.link.values.get("reason") or h.link.message
         for prefix, case in _FAULT_REASONS:
             if prefix in reason:
                 return case
         return Case.ARM_FAULT  # an unknown fault reason: /clear_faults still applies
+    if h.contact is None or h.limits is None:
+        return Case.UNREACHABLE
     if h.limits.level == STALE:
         # The driver has not checked the limits on this run's feedback, so the
         # task's values are the previous run's. It is STALE for as long as the

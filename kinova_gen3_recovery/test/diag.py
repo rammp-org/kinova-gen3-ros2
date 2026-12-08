@@ -37,6 +37,9 @@ def contact_armed(residual="[0.10, 0.20, 0.30, 0.10, 0.05, 0.02, 0.01]"):
         "level": OK,
         "message": "armed (profile default)",
         "values": {
+            "detection": "enforce",
+            "phase": "armed",
+            "profile": "default",
             "residual_nm": residual,
             "thresholds_nm": "[5.00, 5.00, 5.00, 4.00, 2.00, 2.00, 2.00]",
         },
@@ -50,6 +53,9 @@ def contact_stopped(residual="[0.10, 0.20, 0.30, 0.10, 0.05, 0.02, 0.01]"):
         "message": "stopped on contact: joint 2, |r| = 6.10 N·m > θ = 5.00 N·m "
         "at the trip (profile now default); call /clear_faults",
         "values": {
+            "detection": "enforce",
+            "phase": "latched",
+            "profile": "default",
             "residual_nm": residual,
             "thresholds_nm": "[5.00, 5.00, 5.00, 4.00, 2.00, 2.00, 2.00]",
         },
@@ -95,3 +101,18 @@ def limits_recovering():
 
 def healthy():
     return [link_running(), contact_armed(), limits_within()]
+
+
+def starting_up(task):
+    """What diagnostic_updater publishes for `task` ("Arm link", ...) from the
+    moment it is added until its first real update: OK, and no values."""
+    return {
+        "name": PREFIX + task,
+        "level": OK,
+        "message": "Node starting up",
+        "values": {},
+    }
+
+
+def all_starting_up():
+    return [starting_up(t) for t in ("Arm link", "Contact detection", "Joint limits")]

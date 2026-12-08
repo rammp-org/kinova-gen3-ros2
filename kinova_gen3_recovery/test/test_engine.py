@@ -1,3 +1,5 @@
+import pytest
+
 import diag
 from kinova_gen3_recovery.engine import Outcome, RecoveryEngine
 from kinova_gen3_recovery.health import (
@@ -1051,3 +1053,115 @@ def test_unchecked_limits_at_the_start_wait_then_offer_the_commands():
     assert run(p) is Outcome.SUCCESS
     assert p.shown()[0]["buttons"] == []
     assert p.first("normal") >= 12.0  # the healthy hold starts at the check
+
+
+# diagnostic_updater's "Node starting up" placeholders: OK, with no values.
+
+
+def placeholders_for(statuses, *tasks):
+    kept = [s for s in statuses if not any(s["name"].endswith(t) for t in tasks)]
+    return kept + [diag.starting_up(t) for t in tasks]
+
+
+def offered_done(p):
+    return any(
+        "done" in [b["button_id"] for b in panel["buttons"]] for panel in p.shown()
+    )
+
+
+def test_startup_placeholders_never_offer_done_however_long_they_last():
+    # Well past the 2 s healthy hold: nothing here is a reading of the arm.
+    p = FakePorts(diag.all_starting_up())
+    assert run(p, cancelled=lambda: p.t >= 30) is Outcome.CANCELLED
+    assert not offered_done(p)
+    assert "normal" not in p.names()
+    assert [panel["buttons"] for panel in p.shown()] == [[]]
+    assert p.shown()[0]["message"].startswith("Waiting for the arm")
+
+
+@pytest.mark.parametrize(
+    "tasks",
+    [
+        ["Arm link"],
+        ["Contact detection"],
+        ["Joint limits"],
+        ["Arm link", "Contact detection"],
+        ["Arm link", "Joint limits"],
+        ["Contact detection", "Joint limits"],
+    ],
+)
+def test_a_placeholder_beside_real_healthy_tasks_never_offers_done(tasks):
+    p = FakePorts(placeholders_for(diag.healthy(), *tasks))
+    assert run(p, cancelled=lambda: p.t >= 30) is Outcome.CANCELLED
+    assert not offered_done(p)
+    assert "normal" not in p.names()
+    assert commands(p) == []
+
+
+def test_done_is_offered_only_once_every_task_has_really_reported():
+    p = FakePorts(diag.all_starting_up())
+    stages = [
+        (5.0, placeholders_for(diag.healthy(), "Contact detection", "Joint limits")),
+        (10.0, placeholders_for(diag.healthy(), "Joint limits")),
+        (15.0, diag.healthy()),
+    ]
+    original_sleep = p.sleep
+
+    def sleep(s):
+        original_sleep(s)
+        while stages and p.t >= stages[0][0]:
+            p.statuses = stages.pop(0)[1]
+
+    p.sleep = sleep
+    assert run(p) is Outcome.SUCCESS
+    assert p.first("normal") >= 17.0  # the healthy hold starts at the last report
+    assert p.names().count("normal") == 1
+
+
+def test_a_real_link_fault_beside_placeholders_still_clears_on_tap():
+    p = FakePorts(
+        placeholders_for(ARM_FAULT, "Contact detection", "Joint limits"), taps=1
+    )
+    p.on_clear = becomes(p, diag.healthy())
+    assert run(p) is Outcome.SUCCESS
+    assert p.shown()[0]["message"].startswith("The arm reported a fault")
+    assert p.shown()[0]["buttons"][0]["label"] == "Recover arm"
+    assert p.steps() == ["clear"]
+
+
+def test_a_real_contact_stop_beside_a_limits_placeholder_still_clears_on_tap():
+    stopped = [diag.link_running(), diag.contact_stopped(), diag.limits_within()]
+    p = FakePorts(placeholders_for(stopped, "Joint limits"), taps=1)
+    p.on_clear = becomes(p, diag.healthy())
+    assert run(p) is Outcome.SUCCESS
+    assert p.shown()[0]["message"].startswith("The arm stopped because it touched")
+    assert p.steps() == ["clear"]
+
+
+def test_a_real_contact_stop_without_a_link_reading_clears_on_the_operators_check():
+    stopped = [diag.link_running(), diag.contact_stopped(FROZEN), diag.limits_within()]
+    p = FakePorts(placeholders_for(stopped, "Arm link"), taps=1)
+    p.on_clear = becomes(p, diag.healthy())
+    assert run(p) is Outcome.SUCCESS
+    assert "touched something" in p.shown()[0]["message"]
+    assert not any("Something is still" in panel["message"] for panel in p.shown())
+    assert p.steps() == ["clear"]
+
+
+def test_a_node_restart_after_healthy_takes_done_away():
+    # Healthy and ready, then the node restarts: its tasks are placeholders
+    # again, and the panel must stop offering Done.
+    p = FakePorts(diag.healthy())
+    p.ready_commands = []
+    original_sleep = p.sleep
+
+    def sleep(s):
+        original_sleep(s)
+        if p.t >= 10:
+            p.statuses = diag.all_starting_up()
+            p.ready_commands = ["done"]  # the operator would tap it if it were there
+
+    p.sleep = sleep
+    assert run(p, cancelled=lambda: p.t >= 40) is Outcome.CANCELLED
+    assert "normal" not in p.names()
+    assert p.shown()[-1]["buttons"] == []

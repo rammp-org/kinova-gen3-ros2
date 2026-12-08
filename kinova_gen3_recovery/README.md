@@ -24,6 +24,17 @@ button. With the link running and nothing else wrong, STALE limits show
 "Waiting for a reading from the arm" with no button (feedback phase
 `no_feedback`), and never count as healthy.
 
+When the kinova node starts, `diagnostic_updater` publishes each task as OK
+`Node starting up` with no values until the task's first real update. Such a
+status is not a reading of the arm: the engine treats the task as not seen,
+however long it lasts, so the arm is never healthy and Done is never offered
+on it. A task counts as seen once its status carries the task's own value
+(`link_state`, `phase`, `state`). Tasks that have reported are still read: a
+link fault or a contact stop keeps its button while the other tasks are
+starting up. A contact stop with no word yet from `Arm link` is handled like
+the contact stop with a link fault above, since its residual cannot be taken
+as live.
+
 After each step it reads the health again, so a clear that leaves a joint out
 of limits is followed by a joint-limit recovery on the next tap. When a joint is out of limits, Open gripper and Close gripper are also available.
 

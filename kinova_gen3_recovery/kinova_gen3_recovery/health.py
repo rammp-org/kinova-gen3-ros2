@@ -150,7 +150,7 @@ def panel_for(case: Case, first: bool, still_touching: bool = False) -> dict:
             ("close_gripper", "Close gripper"),
         ]
         if case is Case.HEALTHY:
-            commands.extend([("go_home", "GO HOME"), ("done", "Done")])
+            commands.extend([("go_home", "GO HOME LEVEL"), ("done", "Done")])
         buttons.extend(
             {"button_id": command, "label": label, "style": "normal"}
             for command, label in commands

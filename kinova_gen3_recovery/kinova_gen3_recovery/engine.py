@@ -130,7 +130,11 @@ class RecoveryEngine:
                 notice_case = case
                 continue
             if button == "go_home":
-                busy = dict(panel, message="Moving to the home preset.", buttons=[])
+                busy = dict(
+                    panel,
+                    message="Moving home while holding the current tool tilt.",
+                    buttons=[],
+                )
                 p.show(busy)
                 shown = busy
                 if cancelled() or classify(p.health()) is not Case.HEALTHY:
@@ -151,7 +155,9 @@ class RecoveryEngine:
                             stop_requested = True
                         self._tick(
                             "go_home",
-                            "Stopping GO HOME" if stop_requested else busy["message"],
+                            "Stopping GO HOME LEVEL"
+                            if stop_requested
+                            else busy["message"],
                         )
                         p.sleep(self._poll_period_s)
                     _, notice = call.result()

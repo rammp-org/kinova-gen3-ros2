@@ -95,14 +95,14 @@ class _HomeCall:
 
     def result(self):
         if self._result is None:
-            return False, "GO HOME was rejected."
+            return False, "GO HOME LEVEL was rejected."
         response = self._result.result()
         if (
             response.status == GoalStatus.STATUS_SUCCEEDED
             and response.result.error_code == 0
         ):
-            return True, "Reached the home preset."
-        return False, response.result.error_string or "GO HOME did not finish."
+            return True, "GO HOME LEVEL complete."
+        return False, response.result.error_string or "GO HOME LEVEL did not finish."
 
     def cancel(self):
         if self._cancelled or (self._result is not None and self._result.done()):
@@ -214,6 +214,7 @@ class _Ports:
 
     def __init__(self, node, panel, goal_handle):
         self._node, self._panel, self._goal_handle = node, panel, goal_handle
+        self._token = list(bytes(goal_handle.request.token))
 
         self._home = None
 
@@ -244,7 +245,7 @@ class _Ports:
                 position=float(closed),
                 speed=0.5,
                 force=0.5,
-                token=list(self._goal_handle.request.token),
+                token=self._token,
             )
         )
         return "Close command sent." if closed else "Open command sent."
@@ -252,11 +253,12 @@ class _Ports:
     def go_home(self):
         client = self._node.home_client
         if not client.server_is_ready():
-            return _Done((False, "GO HOME is unavailable."))
+            return _Done((False, "GO HOME LEVEL is unavailable."))
         goal = GoToPreset.Goal(
             preset_name="home",
+            orientation_hold=GoToPreset.Goal.HOLD_LEVEL,
             sender_id=ENGINE_ID,
-            token=list(self._goal_handle.request.token),
+            token=self._token,
         )
         self._home = _HomeCall(client.send_goal_async(goal))
         return self._home

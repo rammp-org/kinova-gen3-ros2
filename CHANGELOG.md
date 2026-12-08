@@ -6,7 +6,7 @@
 
 This release adds arm fault recovery, holds an arm already at its GoTo target, and
 restores the default contact thresholds on `/reset`. It uses the recovery API from
-kinova-gen3-driver #125, RAMMP-CuRobo v2.1.0 and `rammp-base:2.4.0-jp6`.
+kinova-gen3-driver v2.1.0 (#125), RAMMP-CuRobo v2.1.0 and `rammp-base:2.4.0-jp6`.
 
 - `/recover_joint_limits` (`std_srvs/Trigger`, no token) and a `Joint limits`
   diagnostics task, for driver joint-limit recovery (rammp-deployments#147). The

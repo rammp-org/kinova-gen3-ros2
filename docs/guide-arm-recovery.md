@@ -17,6 +17,10 @@ everything is healthy.
 | A joint is past its limit                          | A joint is past its limit.                        | `/recover_joint_limits`: a slow move of that joint only, back inside.                                                               |
 | A joint is moving back inside its limits           | Moving the arm back inside its limits. No button. | Nothing; it waits.                                                                                                                  |
 
+After a fault is cleared the panel can say **Waiting for a reading from the
+arm** for a moment, with no button: the arm is running again and its joint
+positions are being read before anything else is offered.
+
 A failed step keeps the button up as **Try again**. While a joint is outside
 its limits, **Open gripper** and **Close gripper** are also available.
 

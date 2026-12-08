@@ -83,6 +83,10 @@ contact_rejection(const kinova::interface::ContactState &s);
 
 // Why new work is refused while a joint is past its limit (or the recovery is
 // running), or nullopt when every joint is within. The driver's own message.
+// Also nullopt while the status is unchecked (the link is down, or this run's
+// feedback has not been read): its fields are then the previous run's. The
+// driver refuses new work itself until it has checked, so nothing is admitted
+// by this; only the reason is the driver's to give.
 std::optional<std::string>
 limits_rejection(const kinova::interface::JointLimitsStatus &s);
 

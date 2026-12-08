@@ -273,3 +273,57 @@ def test_motion_unknown_panel_offers_only_the_confirmation():
     assert panel["message"].startswith("The home move did not finish in time.")
     assert "may still be moving" in panel["message"]
     assert [b["button_id"] for b in panel["buttons"]] == [MOTION_STOPPED_ID]
+
+
+# Joint limits not checked on this run's feedback yet.
+
+
+def test_unchecked_limits_with_the_link_running_is_waiting_never_healthy():
+    case = case_of(diag.link_running(), diag.contact_armed(), diag.limits_unchecked())
+    assert case is Case.NO_FEEDBACK
+    panel = panel_for(case, first=True)
+    assert panel["buttons"] == []
+    assert panel["message"].startswith("Waiting for a reading from the arm")
+
+
+@pytest.mark.parametrize(
+    "reason, case",
+    [
+        ("the arm reports a fault", Case.ARM_FAULT),
+        ("fault persists after clear", Case.FAULT_PERSISTS),
+        ("the base left low-level servoing", Case.TAKEN_OVER),
+        ("connection lost: UDP timeout", Case.CONNECTION_DROPPED),
+    ],
+)
+def test_unchecked_limits_do_not_hide_a_link_fault(reason, case):
+    # The limits are unchecked for as long as the link is down: the fault is
+    # what the operator can act on.
+    assert (
+        case_of(
+            diag.link_faulted(reason), diag.contact_armed(), diag.limits_unchecked()
+        )
+        is case
+    )
+    assert panel_for(case, first=True)["buttons"][0]["button_id"] == BUTTON_ID
+
+
+def test_unchecked_limits_do_not_hide_a_contact_stop():
+    assert (
+        case_of(diag.link_running(), diag.contact_stopped(), diag.limits_unchecked())
+        is Case.CONTACT_STOP
+    )
+    assert (
+        case_of(
+            diag.link_faulted("the arm reports a fault"),
+            diag.contact_stopped(),
+            diag.limits_unchecked(),
+        )
+        is Case.CONTACT_AND_FAULT
+    )
+
+
+def test_unchecked_limits_while_connecting_is_unreachable():
+    assert (
+        case_of(diag.link_connecting(), diag.contact_armed(), diag.limits_unchecked())
+        is Case.UNREACHABLE
+    )

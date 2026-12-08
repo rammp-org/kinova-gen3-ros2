@@ -7,7 +7,10 @@
   driver refuses goals and stream opens while a joint is past its limit; the node logs
   the reason on a goal refusal, a GoTo goal that was planning settles INVALID_GOAL
   with it, and a stream open carries it. The startup jog (first connect, at most
-  0.15 rad) needs no call. Needs the driver with joint-limit recovery.
+  0.15 rad) needs no call. Needs the driver with joint-limit recovery. While the
+  driver has not checked the limits on the current run's feedback (the link is down,
+  or just back), the task is STALE with `state` `unchecked` and the service does not
+  report `within limits`.
 - New package `kinova_gen3_recovery`: the `arm_recovery` system engine for the
   rammp-orchestrator. It reads `/diagnostics`, shows a "Recover arm" button through
   the UI bridge, and calls `/clear_faults` and `/recover_joint_limits` until every arm

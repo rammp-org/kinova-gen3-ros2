@@ -181,7 +181,8 @@ contact_rejection(const kinova::interface::ContactState &s) {
 
 std::optional<std::string>
 limits_rejection(const kinova::interface::JointLimitsStatus &s) {
-  if (s.state == kinova::interface::JointLimitsState::kWithin)
+  // Unchecked: the fields are the previous run's, so they are no reason.
+  if (!s.checked || s.state == kinova::interface::JointLimitsState::kWithin)
     return std::nullopt;
   return s.message;
 }

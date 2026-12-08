@@ -2,7 +2,8 @@
 
 Pure (no ROS). The kinova node publishes three diagnostics tasks this reads:
 `Arm link`, `Contact detection` and `Joint limits` (docs/interface.md). A task
-that has not been seen counts as "waiting for the arm", never as healthy.
+that has not been seen counts as "waiting for the arm", never as healthy, and
+so do joint limits the driver has not checked on this run's feedback.
 """
 
 from __future__ import annotations
@@ -64,6 +65,7 @@ class Case(Enum):
     FAULT_PERSISTS = "fault_persists"
     TAKEN_OVER = "taken_over"
     CONNECTION_DROPPED = "connection_dropped"
+    NO_FEEDBACK = "no_feedback"
     OUT_OF_LIMITS = "out_of_limits"
     RECOVERING = "recovering"
     HEALTHY = "healthy"
@@ -93,6 +95,11 @@ def classify(h: ArmHealth) -> Case:
             if prefix in reason:
                 return case
         return Case.ARM_FAULT  # an unknown fault reason: /clear_faults still applies
+    if h.limits.level == STALE:
+        # The driver has not checked the limits on this run's feedback, so the
+        # task's values are the previous run's. It is STALE for as long as the
+        # link is down too, which is why the link's own faults are read first.
+        return Case.NO_FEEDBACK
     if h.limits.level == ERROR:
         return Case.OUT_OF_LIMITS
     if h.limits.level != OK:
@@ -135,13 +142,14 @@ _MESSAGES = {
     "the arm is released, then tap Try again.",
     Case.TAKEN_OVER: "Another program took control of the arm, so it stopped.",
     Case.CONNECTION_DROPPED: "The connection to the arm dropped, so it stopped.",
+    Case.NO_FEEDBACK: "Waiting for a reading from the arm.",
     Case.OUT_OF_LIMITS: "A joint is past its limit. The arm will move it slowly back inside.",
     Case.RECOVERING: "Moving the arm back inside its limits.",
 }
 _STILL_TOUCHING = (
     "Something is still touching the arm. Move it away, then tap Try again."
 )
-_NO_BUTTON = (Case.UNREACHABLE, Case.RECOVERING)
+_NO_BUTTON = (Case.UNREACHABLE, Case.NO_FEEDBACK, Case.RECOVERING)
 
 
 def panel_for(case: Case, first: bool, still_touching: bool = False) -> dict:

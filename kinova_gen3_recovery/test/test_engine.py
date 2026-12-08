@@ -970,3 +970,84 @@ def test_done_whose_write_was_confirmed_succeeds_even_if_cancelled_meanwhile():
     p = FakePorts(diag.healthy())
     p.ready_commands = ["done"]
     assert run(p, cancelled=lambda: "normal" in p.names()) is Outcome.SUCCESS
+
+
+# Joint limits the driver has not checked on this run's feedback.
+
+FAULT_UNCHECKED = [
+    diag.link_faulted("the arm reports a fault"),
+    diag.contact_armed(),
+    diag.limits_unchecked(),
+]
+RUNNING_UNCHECKED = [diag.link_running(), diag.contact_armed(), diag.limits_unchecked()]
+
+
+def test_a_fault_with_unchecked_limits_still_offers_the_clear():
+    p = FakePorts(FAULT_UNCHECKED, taps=1)
+    p.on_clear = becomes(p, diag.healthy())
+    assert run(p) is Outcome.SUCCESS
+    assert p.shown()[0]["message"].startswith("The arm reported a fault")
+    assert p.shown()[0]["buttons"][0]["label"] == "Recover arm"
+    assert p.steps() == ["clear"]
+
+
+def test_unchecked_limits_after_a_clear_wait_and_never_read_healthy():
+    # The clear worked and the link runs, but the limits task still carries
+    # the last run's "within": no Done until the driver has checked this run.
+    p = FakePorts(FAULT_UNCHECKED, taps=1)
+    p.on_clear = becomes(p, RUNNING_UNCHECKED)
+    assert run(p, cancelled=lambda: p.t >= 120) is Outcome.CANCELLED
+    last = p.shown()[-1]
+    assert last["buttons"] == []
+    assert last["message"].startswith("Waiting for a reading from the arm")
+    assert not any(
+        "done" in [b["button_id"] for b in panel["buttons"]] for panel in p.shown()
+    )
+    assert "normal" not in p.names()
+    assert p.steps() == ["clear"]
+
+
+def test_unchecked_limits_after_a_clear_then_the_check_finds_a_joint_out():
+    p = FakePorts(FAULT_UNCHECKED, taps=2)
+    checked_at = []
+
+    def clear():
+        p.statuses = RUNNING_UNCHECKED
+        checked_at.append(p.t + p.step_delay + 5.0)
+        return (True, "running")
+
+    p.on_clear = clear
+    p.on_recover = becomes(p, diag.healthy())
+    original_sleep = p.sleep
+
+    def sleep(s):
+        original_sleep(s)
+        if checked_at and p.t >= checked_at[0]:
+            checked_at.clear()
+            p.statuses = [diag.link_running(), diag.contact_armed(), diag.limits_out()]
+
+    p.sleep = sleep
+    assert run(p) is Outcome.SUCCESS
+    assert p.steps() == ["clear", "recover"]
+    messages = [panel["message"] for panel in p.shown()]
+    waiting = next(
+        i for i, m in enumerate(messages) if m.startswith("Waiting for a reading")
+    )
+    out = next(i for i, m in enumerate(messages) if m.startswith("A joint is past"))
+    assert waiting < out
+    assert p.names().count("normal") == 1
+
+
+def test_unchecked_limits_at_the_start_wait_then_offer_the_commands():
+    p = FakePorts(RUNNING_UNCHECKED)
+    original_sleep = p.sleep
+
+    def sleep(s):
+        original_sleep(s)
+        if p.t >= 10:
+            p.statuses = diag.healthy()
+
+    p.sleep = sleep
+    assert run(p) is Outcome.SUCCESS
+    assert p.shown()[0]["buttons"] == []
+    assert p.first("normal") >= 12.0  # the healthy hold starts at the check

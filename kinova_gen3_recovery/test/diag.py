@@ -65,6 +65,16 @@ def limits_within():
     }
 
 
+def limits_unchecked():
+    # The link is down, or this run's feedback has not been checked yet.
+    return {
+        "name": PREFIX + "Joint limits",
+        "level": STALE,
+        "message": "waiting for arm feedback; limits not checked",
+        "values": {"state": "unchecked", "recoveries_done": "0"},
+    }
+
+
 def limits_out():
     return {
         "name": PREFIX + "Joint limits",

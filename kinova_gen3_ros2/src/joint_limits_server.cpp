@@ -20,6 +20,14 @@ std::string join3(const kinova::JointVec &v) {
   }
   return "[" + s + "]";
 }
+
+// What a recovery's reply says of where it ended. Unchecked: the state is the
+// previous run's, so the driver's own "no measurement" answer stands in.
+std::string outcome(const kinova::interface::JointLimitsStatus &s) {
+  if (!s.checked)
+    return kinova::interface::kNoFeedbackRefusal;
+  return s.state == JointLimitsState::kWithin ? "within limits" : s.message;
+}
 } // namespace
 
 JointLimitsServer::JointLimitsServer(
@@ -44,18 +52,26 @@ void joint_limits_diagnostics(
     const kinova::interface::JointLimitsStatus &s,
     diagnostic_updater::DiagnosticStatusWrapper &stat) {
   using diagnostic_msgs::msg::DiagnosticStatus;
-  switch (s.state) {
-  case JointLimitsState::kWithin:
-    stat.summary(DiagnosticStatus::OK, "within limits");
-    break;
-  case JointLimitsState::kRecovering:
-    stat.summary(DiagnosticStatus::WARN, s.message);
-    break;
-  case JointLimitsState::kOutOfLimits:
-    stat.summary(DiagnosticStatus::ERROR, s.message);
-    break;
+  if (!s.checked) {
+    // The state below is from before the link went down or this run started:
+    // not a reading of the arm, so neither OK nor a fault to act on.
+    stat.summary(DiagnosticStatus::STALE,
+                 "waiting for arm feedback; limits not checked");
+  } else {
+    switch (s.state) {
+    case JointLimitsState::kWithin:
+      stat.summary(DiagnosticStatus::OK, "within limits");
+      break;
+    case JointLimitsState::kRecovering:
+      stat.summary(DiagnosticStatus::WARN, s.message);
+      break;
+    case JointLimitsState::kOutOfLimits:
+      stat.summary(DiagnosticStatus::ERROR, s.message);
+      break;
+    }
   }
-  stat.add("state", kinova::interface::to_string(s.state));
+  stat.add("state",
+           s.checked ? kinova::interface::to_string(s.state) : "unchecked");
   stat.add("overshoot_rad", join3(s.overshoot));
   stat.add("to_go_rad", join3(s.to_go));
   stat.add("recoveries_done", s.recoveries_done);
@@ -67,11 +83,15 @@ void JointLimitsServer::diagnostics(
   joint_limits_diagnostics(s, stat);
   // Goals refused while out of limits are a plain reject (GoalResponse carries
   // no message), so the reason is logged here, once per change.
-  if (s.state != last_state_) {
-    if (s.state == JointLimitsState::kWithin)
+  if (s.checked != last_checked_ || (s.checked && s.state != last_state_)) {
+    if (!s.checked)
+      RCLCPP_INFO(node_->get_logger(),
+                  "joint limits: waiting for arm feedback");
+    else if (s.state == JointLimitsState::kWithin)
       RCLCPP_INFO(node_->get_logger(), "joint limits: within limits");
     else
       RCLCPP_WARN(node_->get_logger(), "joint limits: %s", s.message.c_str());
+    last_checked_ = s.checked;
     last_state_ = s.state;
   }
 }
@@ -94,17 +114,18 @@ void JointLimitsServer::on_recover(const std::shared_ptr<Trigger::Request>,
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     s = status_();
   }
-  res->success =
-      s.recoveries_done != before && s.state == JointLimitsState::kWithin;
+  // `within` counts only as a reading of this run: if the link dropped
+  // meanwhile, it is what the previous run last saw.
+  res->success = s.recoveries_done != before && s.checked &&
+                 s.state == JointLimitsState::kWithin;
   if (s.recoveries_done == before && stop_.load())
     res->message = "stopping";
   else if (s.recoveries_done == before)
     res->message = "recovery requested; no outcome within " +
-                   std::to_string(kRecoverWait.count()) + " s: " + s.message;
-  else if (s.state == JointLimitsState::kWithin)
-    res->message = "within limits";
+                   std::to_string(kRecoverWait.count()) +
+                   " s: " + (s.checked ? s.message : outcome(s));
   else
-    res->message = s.message;
+    res->message = outcome(s);
   RCLCPP_INFO(node_->get_logger(), "/recover_joint_limits: %s",
               res->message.c_str());
 }

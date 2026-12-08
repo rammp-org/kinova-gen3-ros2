@@ -21,8 +21,17 @@ using kinova::interface::JointLimitsStatus;
 using kinova::interface::RecoverResult;
 
 namespace {
+// A status is unchecked until the driver has read this run's feedback, so the
+// ones below that stand for a reading say so.
+JointLimitsStatus within_status() {
+  JointLimitsStatus s;
+  s.checked = true;
+  return s;
+}
+
 JointLimitsStatus out_status() {
   JointLimitsStatus s;
+  s.checked = true;
   s.state = JointLimitsState::kOutOfLimits;
   s.overshoot[3] = -0.104;
   s.message =
@@ -36,7 +45,7 @@ struct FakeSup {
   std::mutex m;
   JointLimitsStatus st = out_status();
   RecoverResult reply{true, "moving joint 4 back inside its limits"};
-  JointLimitsStatus after;
+  JointLimitsStatus after = within_status();
   std::chrono::milliseconds delay{100};
   std::thread worker;
   int recover_calls = 0;
@@ -124,7 +133,7 @@ protected:
 
 TEST(JointLimitsDiagnostics, EachStateMapsToItsLevel) {
   diagnostic_updater::DiagnosticStatusWrapper within, out, rec;
-  kinova_gen3_ros2::joint_limits_diagnostics(JointLimitsStatus{}, within);
+  kinova_gen3_ros2::joint_limits_diagnostics(within_status(), within);
   EXPECT_EQ(within.level, DiagnosticStatus::OK);
   EXPECT_EQ(within.message, "within limits");
   EXPECT_EQ(value(within, "state"), "within");
@@ -137,7 +146,7 @@ TEST(JointLimitsDiagnostics, EachStateMapsToItsLevel) {
   EXPECT_EQ(value(out, "overshoot_rad"),
             "[0.000, 0.000, 0.000, -0.104, 0.000, 0.000, 0.000]");
 
-  JointLimitsStatus r;
+  JointLimitsStatus r = within_status();
   r.state = JointLimitsState::kRecovering;
   r.to_go[3] = 0.06;
   r.message = "recovering: joint 4, 0.06 rad to go";
@@ -150,6 +159,26 @@ TEST(JointLimitsDiagnostics, EachStateMapsToItsLevel) {
   EXPECT_EQ(value(rec, "recoveries_done"), "2");
 }
 
+// Unchecked (the link is down, or this run's feedback has not been read yet):
+// the fields are the previous run's, whatever they say.
+TEST(JointLimitsDiagnostics, UncheckedIsStaleWhateverTheOldStateSays) {
+  JointLimitsStatus was_within; // checked = false
+  JointLimitsStatus was_out = out_status();
+  was_out.checked = false;
+  JointLimitsStatus was_recovering = within_status();
+  was_recovering.checked = false;
+  was_recovering.state = JointLimitsState::kRecovering;
+  was_recovering.message = "recovering: joint 4, 0.06 rad to go";
+
+  for (const JointLimitsStatus &s : {was_within, was_out, was_recovering}) {
+    diagnostic_updater::DiagnosticStatusWrapper d;
+    kinova_gen3_ros2::joint_limits_diagnostics(s, d);
+    EXPECT_EQ(d.level, DiagnosticStatus::STALE);
+    EXPECT_EQ(d.message, "waiting for arm feedback; limits not checked");
+    EXPECT_EQ(value(d, "state"), "unchecked");
+  }
+}
+
 TEST_F(JointLimitsServerTest, RefusalIsRepliedVerbatim) {
   Rig r("jl_refused");
   r.sup.reply = {false, "e-stop engaged"};
@@ -159,9 +188,31 @@ TEST_F(JointLimitsServerTest, RefusalIsRepliedVerbatim) {
   EXPECT_EQ(res->message, "e-stop engaged");
 }
 
+// Before a run's first feedback the driver refuses, and that is the reply.
+TEST_F(JointLimitsServerTest, UncheckedRefusalIsTheDrivers) {
+  Rig r("jl_unchecked_refused");
+  r.sup.st.checked = false;
+  r.sup.reply = {false, kinova::interface::kNoFeedbackRefusal};
+  const auto res = r.recover();
+  ASSERT_TRUE(res);
+  EXPECT_FALSE(res->success);
+  EXPECT_EQ(res->message, "waiting for arm feedback; try again");
+}
+
+// The recovery ended, but the link dropped: "within" is then the old run's
+// value and must not be reported as the outcome.
+TEST_F(JointLimitsServerTest, UncheckedAfterRecoveryIsNotSuccess) {
+  Rig r("jl_unchecked_after");
+  r.sup.after = JointLimitsStatus{}; // state within, checked false
+  const auto res = r.recover();
+  ASSERT_TRUE(res);
+  EXPECT_FALSE(res->success);
+  EXPECT_EQ(res->message, "waiting for arm feedback; try again");
+}
+
 TEST_F(JointLimitsServerTest, AcceptedWaitsForTheOutcome) {
   Rig r("jl_ok");
-  r.sup.after = JointLimitsStatus{}; // within
+  r.sup.after = within_status();
   const auto t0 = std::chrono::steady_clock::now();
   const auto res = r.recover();
   ASSERT_TRUE(res);

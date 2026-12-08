@@ -244,15 +244,27 @@ At the first connect after the node starts, a joint at most 0.15 rad out (park i
 about 0.10 rad out) is moved back without a call, unless the e-stop is engaged. After
 a fault, a clear or a reconnect there is no such move: call `/recover_joint_limits`.
 
+The limits are **unchecked** while the link is not `running`, and from each run
+start (the first connect, a reconnect, after `/clear_faults`) until the driver has
+checked them on feedback from that run, normally a few milliseconds. What the driver
+holds until then is from before the outage, and the arm may have been moved since.
+So the task reads STALE, never OK, and `/recover_joint_limits` does not report
+`within limits` from it. The driver itself refuses goals, stream opens and
+recoveries meanwhile (`waiting for arm feedback; try again`); the node adds no
+refusal of its own on an unchecked status. While the link is down the `Arm link`
+task carries the fault to act on.
+
 | `Joint limits` level | Message                                                                 |
 | -------------------- | ----------------------------------------------------------------------- |
 | OK                   | `within limits`                                                         |
 | WARN                 | `recovering: joint 4, 0.06 rad to go`                                   |
 | ERROR                | `joint 4 is 0.104 rad past its lower limit; call /recover_joint_limits` |
+| STALE                | `waiting for arm feedback; limits not checked`                          |
 
-Keys: `state` (`within`, `out_of_limits`, `recovering`), `overshoot_rad` (signed, per
-joint, from the last check: negative past the lower limit), `to_go_rad` (while
-recovering) and `recoveries_done`. The node logs each change of state.
+Keys: `state` (`within`, `out_of_limits`, `recovering`, or `unchecked`),
+`overshoot_rad` (signed, per joint, from the last check: negative past the lower
+limit), `to_go_rad` (while recovering) and `recoveries_done`. While `state` is
+`unchecked` the other keys are the previous run's. The node logs each change of state.
 
 The `kinova_gen3_recovery` package's `arm_recovery` engine shows a "Recover arm"
 button for this and for the other recoverable failures (see its README).

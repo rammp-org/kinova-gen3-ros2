@@ -41,7 +41,9 @@ private:
   rclcpp::CallbackGroup::SharedPtr recover_group_;
   rclcpp::Service<Trigger>::SharedPtr recover_srv_;
   std::unique_ptr<diagnostic_updater::Updater> updater_;
-  // The state the last diagnostics pass saw, so each change is logged once.
+  // What the last diagnostics pass saw (the state, or unchecked), so each
+  // change is logged once. A run starts unchecked.
+  bool last_checked_ = false;
   kinova::interface::JointLimitsState last_state_ =
       kinova::interface::JointLimitsState::kWithin;
 };
@@ -49,6 +51,10 @@ private:
 // OK "within limits"; WARN while recovering; ERROR while out of limits. The
 // message is the driver's. Keys: state, overshoot_rad, to_go_rad,
 // recoveries_done.
+//
+// STALE "waiting for arm feedback; limits not checked", state `unchecked`,
+// while the status is unchecked: the link is down, or this run's feedback has
+// not been read yet. The other keys are then the previous run's, and never OK.
 void joint_limits_diagnostics(
     const kinova::interface::JointLimitsStatus &s,
     diagnostic_updater::DiagnosticStatusWrapper &stat);

@@ -16,6 +16,14 @@ bridge, and runs one step each time the user taps it:
 | Joint past its limit                      | "Recover arm"                                                   | `/recover_joint_limits`                                                                                     |
 | Recovering                                | "Moving the arm back inside its limits", no button              | (nothing; it waits)                                                                                         |
 
+`Joint limits` reads STALE while the driver has not checked the limits on the
+current run's feedback: for as long as the link is down, and for a moment after
+each clear or reconnect. The cases above that come from `Arm link` and
+`Contact detection` are read first, so a fault or a contact stop keeps its
+button. With the link running and nothing else wrong, STALE limits show
+"Waiting for a reading from the arm" with no button (feedback phase
+`no_feedback`), and never count as healthy.
+
 After each step it reads the health again, so a clear that leaves a joint out
 of limits is followed by a joint-limit recovery on the next tap. When a joint is out of limits, Open gripper and Close gripper are also available.
 

@@ -47,10 +47,11 @@ const char *phase_name(ContactPhase p) {
 
 ContactServer::ContactServer(rclcpp::Node::SharedPtr node,
                              kinova::interface::CommandSink &gated,
+                             kinova::interface::CommandSink &ungated,
                              std::string detection, bool debug_topic,
                              std::vector<std::string> arm_joints)
-    : node_(std::move(node)), sink_(gated), detection_(std::move(detection)),
-      arm_joints_(std::move(arm_joints)) {
+    : node_(std::move(node)), sink_(gated), reset_sink_(ungated),
+      detection_(std::move(detection)), arm_joints_(std::move(arm_joints)) {
   // Its OWN mutually-exclusive group: the set goes through the Arbiter, whose
   // mutex StreamServer::on_open holds across a 250 ms mode settle, and must not
   // stall /estop or a trajectory cancel on the default group meanwhile.
@@ -61,6 +62,12 @@ ContactServer::ContactServer(rclcpp::Node::SharedPtr node,
       std::bind(&ContactServer::on_set, this, std::placeholders::_1,
                 std::placeholders::_2),
       rmw_qos_profile_services_default, set_group_);
+  // Reliable, depth 10, as the orchestrator publishes. On the default group:
+  // the reset does not go through the Arbiter, so it never waits on its mutex.
+  if (detection_ != "off")
+    reset_sub_ = node_->create_subscription<std_msgs::msg::Empty>(
+        "/reset", 10,
+        [this](std_msgs::msg::Empty::ConstSharedPtr) { on_reset(); });
   if (debug_topic && detection_ == "off") {
     RCLCPP_WARN(node_->get_logger(),
                 "contact_debug_topic is on but contact detection is off: no "
@@ -166,6 +173,26 @@ void ContactServer::on_set(
   }
   res->profile = static_cast<uint8_t>(out.profile);
   copy_vec(out.theta, res->thresholds);
+}
+
+void ContactServer::on_reset() {
+  const ContactState s = sink_.on_query_contact();
+  if (s.profile == ContactProfile::kDefault)
+    return;
+  // /reset carries no token, so the set skips the Arbiter: it applies under
+  // enforced arbitration and while e-stopped too (kinova-gen3-ros2#101).
+  kinova::interface::ContactThresholdsRequest r;
+  r.profile = ContactProfile::kDefault;
+  const auto out = reset_sink_.on_set_contact_thresholds(r);
+  if (out.accepted)
+    RCLCPP_INFO(node_->get_logger(),
+                "/reset: contact thresholds back on the default profile (were "
+                "%s), θ = %s N·m",
+                to_string(s.profile).c_str(), join(out.theta).c_str());
+  else
+    RCLCPP_WARN(node_->get_logger(),
+                "/reset: contact thresholds stay on %s: %s",
+                to_string(s.profile).c_str(), out.message.c_str());
 }
 
 void ContactServer::publish_residual() {

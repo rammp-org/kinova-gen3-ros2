@@ -33,7 +33,7 @@ planner and three of the four action servers accept goals that can never succeed
 | `/stream_status`            | `rammp_arm_interfaces/StreamStatus`     | on change | The streaming session as core sees it. Latched.                                                                                                                                                                                                                                                                                                 |
 | `/gripper_state`            | `rammp_arm_interfaces/GripperState`     | 20 Hz     | `position`, `effort`, `current`, `present`.                                                                                                                                                                                                                                                                                                     |
 | `/contact_monitor/residual` | `sensor_msgs/JointState`                | 50 Hz     | Only with `contact_debug_topic:=true` (off by default), for tuning: the contact observer's `r` (estimated external joint torque, N·m) in `effort`, `name` the seven arm joints as on `/joint_states`, `position` and `velocity` empty. Reliable QoS. Not created with `contact_detection:=off`. See [Contact stops](#contact-stops).            |
-| `/diagnostics`              | `diagnostic_msgs/DiagnosticArray`       | 1 Hz      | Six REP 107 tasks: `Arbitration`, `Arm`, `Arm link`, `Gripper`, `Contact detection`, `Speed scale` (always OK; the value in force).                                                                                                                                                                                                             |
+| `/diagnostics`              | `diagnostic_msgs/DiagnosticArray`       | 1 Hz      | Seven REP 107 tasks: `Arbitration`, `Arm`, `Arm link`, `Gripper`, `Contact detection`, `Joint limits`, `Speed scale` (always OK; the value in force).                                                                                                                                                                                           |
 
 `/joint_states` and `/ee_state` are best-effort, so CLI subscribers
 must match: `ros2 topic echo --qos-reliability best_effort /joint_states`.
@@ -50,16 +50,17 @@ holding something" is backwards.
 
 ## Subscribes
 
-| Topic                      | Type                            | Required | Meaning                                                                                                                                                                                       |
-| -------------------------- | ------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/arm/robot_description`   | `std_msgs/String`               | **yes**  | The arm's model (URDF), latched, from `arm_state_publisher`. Read once at startup (30 s timeout, then exit 1); a different model published later logs an ERROR until the driver is restarted. |
-| `/estop`                   | `rammp_common_interfaces/EStop` | no       | Broadcast stop. Any node may publish. Volatile, deliberately. See [The e-stop](#the-e-stop).                                                                                                  |
-| `/setpoint/joint_position` | `JointSetpoint`                 | no       | Joint angles, rad                                                                                                                                                                             |
-| `/setpoint/joint_velocity` | `JointSetpoint`                 | no       | Joint rates, rad/s                                                                                                                                                                            |
-| `/setpoint/joint_torque`   | `JointSetpoint`                 | no       | Joint torques, N·m                                                                                                                                                                            |
-| `/setpoint/pose`           | `PoseSetpoint`                  | no       | Tool pose, `arm_mount`                                                                                                                                                                        |
-| `/setpoint/twist`          | `TwistSetpoint`                 | no       | Tool twist, `arm_mount` axes                                                                                                                                                                  |
-| `/setpoint/gripper`        | `GripperSetpoint`               | no       | `position`, `speed`, `force`                                                                                                                                                                  |
+| Topic                      | Type                            | Required | Meaning                                                                                                                                                                                                                                      |
+| -------------------------- | ------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/arm/robot_description`   | `std_msgs/String`               | **yes**  | The arm's model (URDF), latched, from `arm_state_publisher`. Read once at startup (30 s timeout, then exit 1); a different model published later logs an ERROR until the driver is restarted.                                                |
+| `/estop`                   | `rammp_common_interfaces/EStop` | no       | Broadcast stop. Any node may publish. Volatile, deliberately. See [The e-stop](#the-e-stop).                                                                                                                                                 |
+| `/reset`                   | `std_msgs/Empty`                | no       | Puts the contact thresholds back on the `default` profile. Any node may publish; no token. The orchestrator publishes it on start and after every action. See [Contact stops](#contact-stops). Not subscribed with `contact_detection:=off`. |
+| `/setpoint/joint_position` | `JointSetpoint`                 | no       | Joint angles, rad                                                                                                                                                                                                                            |
+| `/setpoint/joint_velocity` | `JointSetpoint`                 | no       | Joint rates, rad/s                                                                                                                                                                                                                           |
+| `/setpoint/joint_torque`   | `JointSetpoint`                 | no       | Joint torques, N·m                                                                                                                                                                                                                           |
+| `/setpoint/pose`           | `PoseSetpoint`                  | no       | Tool pose, `arm_mount`                                                                                                                                                                                                                       |
+| `/setpoint/twist`          | `TwistSetpoint`                 | no       | Tool twist, `arm_mount` axes                                                                                                                                                                                                                 |
+| `/setpoint/gripper`        | `GripperSetpoint`               | no       | `position`, `speed`, `force`                                                                                                                                                                                                                 |
 
 Setpoints are absolute and latest-wins, best-effort depth 1. A setpoint applies only
 while a matching stream session is open and its token matches.
@@ -132,6 +133,7 @@ driver replays the goal's stored token.
 | `/close_stream`           | `CloseStream`          | Ends the session                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `/list_controllers`       | `ListControllers`      | The registry with live availability — 7 of 8 available                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `/clear_faults`           | `std_srvs/Trigger`     | Clears whatever is latched: a contact stop first, then a latched arm fault, taking the arm back into low-level servoing. One call clears both. With only a contact stop (link `running`): `success`, `contact stop cleared`, and the arm holds where it is. With a contact stop and the link `connecting`, the same reply comes back before the latch drops: it drops when the RT loop next runs (once the arm is reached), and `Contact detection` stays ERROR until then. With a fault: answers within ~10 s, `success` only if the driver is commanding again; `message` is the resulting state and why (prefixed `contact stop cleared; ` if one was cleared too). With no outcome in 10 s it says so; the clear may still finish later (watch `Arm link`). `stopping` (at once) while the node shuts down. Refused (`not faulted (<state>)`) when nothing is latched. Needs no token. |
+| `/recover_joint_limits`   | `std_srvs/Trigger`     | Moves every joint that is past its limit back inside it (see [Joint limits](#joint-limits)). Refused, with the reason in `message`, when every joint is within its limits (`nothing to recover: …`), a recovery is already running, the arm is not ready, a contact stop is latched (call `/clear_faults` first) or the e-stop is engaged. Otherwise replies when the motion ends, within 30 s: `success` with `within limits`, or not, with the `Joint limits` message (a joint still out). With no outcome in 30 s it says so. `stopping` while the node shuts down. Needs no token.                                                                                                                                                                                                                                                                                                     |
 | `/set_contact_thresholds` | `SetContactThresholds` | Switches the contact thresholds: `PROFILE_SENSITIVE`, `PROFILE_DEFAULT`, `PROFILE_LOOSE` (from the parameters below, `custom` empty), or `PROFILE_CUSTOM` with exactly 7 values in `custom` (N·m, joints 1..7). Holds until the next call. **Token-gated** like a goal. Refused, with `message` naming the problem and the joint and limit, for: an unknown profile, `custom` of the wrong length, a value that is not finite, ≤ 0 or above `contact_thresholds_ceiling`, or no valid token. Nothing is clamped. `message` is empty when accepted. `profile` and `thresholds` in the response are what is active after the call, accepted or not. Refused with `contact detection not available` when `contact_detection:=off`; nothing is active then, so the response carries `profile` 0 (`PROFILE_DEFAULT`) and all-zero `thresholds`.                                                 |
 
 ### The arm link
@@ -206,6 +208,22 @@ onto a plate. `PROFILE_CUSTOM` is how thresholds are tuned live on the arm. The 
 profiles and the ceiling are startup parameters and change only with a restart: a ROS
 parameter set carries no token, so a live edit would let any process retune the arm.
 
+**`/reset`.** A message on `/reset` (`std_msgs/Empty`, which the orchestrator publishes
+once it has started and after every engine execution) puts the thresholds back on
+`default`, so a setting a client left behind does not outlive its action. It changes
+nothing else: a contact stop stays latched until `/clear_faults`. With the thresholds
+already on `default` it does nothing. The message carries no token and the reset is
+**not token-gated**: any node may publish it, it applies under
+`arbitration_mode:=enforced` and while e-stopped, and it replaces whatever the owner
+set, `sensitive` included. A client that needs its thresholds across a `/reset` sets
+them again afterwards. A `/reset` takes effect when the arm node handles it, and
+nothing orders that against `/set_contact_thresholds`: the reset published after one
+action can be handled after the next action has set its own thresholds, and drops
+them. Nothing replays or acknowledges a `/reset`: an arm node
+that has not yet discovered the orchestrator when it publishes its start-up message
+misses that one, and the next comes after the next execution. Whether this stays ungated is
+[#101](https://github.com/rammp-org/kinova-gen3-ros2/issues/101).
+
 **`observe` and `off`.** `contact_detection:=observe` runs the detector and reports
 would-be trips (counted in the `Contact detection` summary and `would_trips`, `phase`
 stays `armed`) but never
@@ -217,6 +235,56 @@ startup and keep the `Contact detection` task at WARN for as long as the node ru
 
 **Blind spot.** A force along a line through the joint axes (a near-extended arm pushed
 along its length) makes almost no joint torque and is not detected.
+
+### Joint limits
+
+The arm parks with joint 4 about 0.1 rad past its limit, and a contact float or a
+fault can leave a joint out too. The driver checks every joint against its limits
+whenever a run starts (first connect, a reconnect, after `/clear_faults`) and every
+time the arm comes back to rest (a goal ends, a stream closes, a halt). A joint more
+than 0.01 rad past a limit is **out of limits**:
+
+- goals (`/execute_joint_trajectory` and every GoTo action) and stream opens are
+  refused. A goal is a plain reject (an action rejection carries no message,
+  kinova-gen3-ros2#39); the node logs `rejecting goal: <reason>` and the reason is on
+  the `Joint limits` task. A stream open carries it in `message`. A GoTo goal that
+  was already planning settles `-1` INVALID_GOAL with the reason.
+- the gripper keeps working, and the e-stop, arm faults and contact detection behave
+  as before.
+
+`/recover_joint_limits` fixes it: a slow position-mode move of only the joints that
+are out, to 0.05 rad inside the limit, at 0.1 rad/s at most. The other joints hold
+still. Nothing else may move the arm while it runs; a contact stop, a fault, an
+e-stop or any halt ends it, and the joint is checked again.
+
+At the first connect after the node starts, a joint at most 0.15 rad out (park is
+about 0.10 rad out) is moved back without a call, unless the e-stop is engaged. After
+a fault, a clear or a reconnect there is no such move: call `/recover_joint_limits`.
+
+The limits are **unchecked** while the link is not `running`, and from each run
+start (the first connect, a reconnect, after `/clear_faults`) until the driver has
+checked them on feedback from that run, normally a few milliseconds. What the driver
+holds until then is from before the outage, and the arm may have been moved since.
+So the task reads STALE, never OK, and `/recover_joint_limits` does not report
+`within limits` from it. The driver itself refuses goals, stream opens and
+recoveries meanwhile (`waiting for arm feedback; try again`); the node adds no
+refusal of its own on an unchecked status. While the link is down the `Arm link`
+task carries the fault to act on.
+
+| `Joint limits` level | Message                                                                 |
+| -------------------- | ----------------------------------------------------------------------- |
+| OK                   | `within limits`                                                         |
+| WARN                 | `recovering: joint 4, 0.06 rad to go`                                   |
+| ERROR                | `joint 4 is 0.104 rad past its lower limit; call /recover_joint_limits` |
+| STALE                | `waiting for arm feedback; limits not checked`                          |
+
+Keys: `state` (`within`, `out_of_limits`, `recovering`, or `unchecked`),
+`overshoot_rad` (signed, per joint, from the last check: negative past the lower
+limit), `to_go_rad` (while recovering) and `recoveries_done`. While `state` is
+`unchecked` the other keys are the previous run's. The node logs each change of state.
+
+The `kinova_gen3_recovery` package's `arm_recovery` engine shows a "Recover arm"
+button for this and for the other recoverable failures (see its README).
 
 ### False positives
 

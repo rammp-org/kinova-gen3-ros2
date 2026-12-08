@@ -15,8 +15,29 @@ their Result and Feedback fields are identical and they behave the same on
 cancel, rejection and failure. Only the goal differs.
 
 `go_to_preset` is `go_to_joint_config` with a lookup in front: the name is
-resolved to 7 joint angles and planned exactly the same way. **None of these is
-a planner bypass** — nothing drives the arm straight at a target.
+resolved to 7 joint angles and planned exactly the same way. **None of these
+drives the arm at a target without a plan.**
+
+**A goal the arm is already at is not planned.** The planner is skipped and the
+arm holds where it is, without closing the last fraction of a degree or
+millimetre, when it is at rest (every joint at or under 0.05 rad/s) and:
+
+- every joint is within 0.01 rad (0.6°) of a `go_to_joint_config` target or of
+  a preset, or
+- the tool (`arm_tool_frame`) is within 2 mm and 0.01 rad of a `go_to_ee_pose`
+  target. `orientation_hold` and `preferred_joints` do not change this: a tool
+  already at the pose is not moved to a preferred configuration.
+
+The goal still goes through the supervisor, so it is refused, preempts and
+switches control mode as any other goal does. It returns `SUCCESSFUL` with no
+planning phase, as soon as the supervisor is holding: after a change of control
+mode that is once the new mode is running, and the arm can settle a little as
+the mode changes (a few mrad of sag going into impedance).
+
+A `go_to_ee_pose` goal is compared against the node's own model of the arm, not
+the planner's, so the two must agree on where `arm_tool_frame` is. With a model
+that has no such frame every pose goal is planned. The multi-target actions
+always plan.
 
 ## Several targets in one motion
 

@@ -6,9 +6,11 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #include "rclcpp/rclcpp.hpp"
 #include "rcl_interfaces/msg/parameter_descriptor.hpp"
@@ -25,6 +27,7 @@
 #include "kinova_gen3_ros2/contact_params.h"
 #include "kinova_gen3_ros2/contact_server.h"
 #include "kinova_gen3_ros2/gripper_server.h"
+#include "kinova_gen3_ros2/joint_limits_server.h"
 #include "kinova_gen3_ros2/link_server.h"
 #include "kinova_gen3_ros2/speed_scale_param.h"
 #include "kinova_gen3_ros2/stream_server.h"
@@ -351,8 +354,27 @@ int main(int argc, char **argv) {
   // ports). Each refuses a plan whose joint_names are not the model's arm
   // joints in chain order, the names /joint_states carries.
   const std::vector<std::string> arm_joints = dyn->joint_names();
-  kinova_gen3_ros2::GoToEEPoseServer goto_server(node, router, planner,
-                                                 cb_group, arm_joints);
+  // Where the tool is, so go_to_ee_pose can tell a goal it is already at
+  // (#98). A Dynamics of its own, behind a mutex: Dynamics is not thread-safe
+  // and the servers' group is reentrant. A model without the frame costs only
+  // this check, not the node.
+  kinova_gen3_ros2::GoToEEPoseServer::ToolPoseFn tool_pose;
+  try {
+    auto tool_dyn = std::make_shared<Dynamics>(UrdfXml{*urdf_xml},
+                                               kinova_gen3_ros2::kToolFrame);
+    auto tool_m = std::make_shared<std::mutex>();
+    tool_pose = [tool_dyn, tool_m](const std::vector<double> &q) {
+      std::lock_guard<std::mutex> l(*tool_m);
+      return tool_dyn->fk(Eigen::Map<const kinova::JointVec>(q.data()));
+    };
+  } catch (const std::exception &e) {
+    RCLCPP_WARN(node->get_logger(),
+                "no usable %s in the model (%s): go_to_ee_pose plans every "
+                "goal, including one the tool is already at",
+                kinova_gen3_ros2::kToolFrame, e.what());
+  }
+  kinova_gen3_ros2::GoToEEPoseServer goto_server(
+      node, router, planner, cb_group, arm_joints, std::move(tool_pose));
   kinova_gen3_ros2::GoToJointConfigServer jc_server(node, router, planner,
                                                     cb_group, arm_joints);
   kinova_gen3_ros2::GoToPresetServer preset_server(
@@ -416,9 +438,10 @@ int main(int argc, char **argv) {
   // WARN) while a contact stop is latched.
   kinova_gen3_ros2::GripperServer gripper_server(node, arb, expect_gripper,
                                                  &arb);
-  // Wired to the Arbiter: the threshold set is gated on the token.
+  // Wired to the Arbiter: the threshold set is gated on the token. And to the
+  // Supervisor, for /reset alone: that message carries no token.
   kinova_gen3_ros2::ContactServer contact_server(
-      node, arb, contact_cfg.detection, contact_cfg.debug_topic,
+      node, arb, sup, contact_cfg.detection, contact_cfg.debug_topic,
       {js_names.begin(), js_names.begin() + kinova::kNumJoints});
   backend->set_gripper_sink(&arb);
   // 20 Hz is enough for a gripper and keeps the pump thread free of a second
@@ -436,6 +459,18 @@ int main(int argc, char **argv) {
   preset_server.set_command_sink(&arb);
   poses_server.set_command_sink(&arb);
   jcs_server.set_command_sink(&arb);
+  // A goal refused while a joint is past its limit is a plain reject in the
+  // driver; these log (or settle) it with the reason.
+  const auto limits_status = [&sup] { return sup.joint_limits_status(); };
+  backend->set_limits_status(limits_status);
+  goto_server.set_limits_status(limits_status);
+  jc_server.set_limits_status(limits_status);
+  preset_server.set_limits_status(limits_status);
+  poses_server.set_limits_status(limits_status);
+  jcs_server.set_limits_status(limits_status);
+  // The e-stop latch lives in the Arbiter; the Supervisor reads it to refuse
+  // /recover_joint_limits and skip the startup jog. Before sup.start().
+  sup.set_estop_probe([&arb] { return arb.estopped(); });
 
   // The link to the arm: connects (retrying forever while the arm is off or
   // the link is down), runs the RT loop, and on a fault hands the arm back to
@@ -449,6 +484,11 @@ int main(int argc, char **argv) {
   kinova_gen3_ros2::LinkServer link_server(node, link,
                                            use_sim ? std::string("sim") : ip,
                                            g_stop, std::move(clear_contact));
+  // Joints past their limits: /recover_joint_limits and the "Joint limits"
+  // diagnostics task.
+  kinova_gen3_ros2::JointLimitsServer joint_limits_server(
+      node, [&sup] { return sup.recover_joint_limits(); }, limits_status,
+      g_stop);
 
   // A signal during setup is a requested stop: do not connect to the arm.
   if (g_stop.load()) {
@@ -499,7 +539,8 @@ int main(int argc, char **argv) {
       "/control_status; "
       "streaming: /open_stream, /close_stream, /list_controllers, /setpoint/*, "
       "/stream_status; gripper: /setpoint/gripper, /gripper_state; "
-      "link: /clear_faults; contact: /set_contact_thresholds",
+      "link: /clear_faults, /recover_joint_limits; contact: "
+      "/set_contact_thresholds",
       use_sim ? "sim" : "real", mode_str.c_str());
   RCLCPP_INFO(node->get_logger(),
               "max_ref_speed [rad/s] = %.2f %.2f %.2f %.2f %.2f %.2f %.2f (%s)",

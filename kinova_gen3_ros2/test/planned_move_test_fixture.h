@@ -69,8 +69,14 @@ struct FakeSupervisor : public kinova::interface::CommandSink {
   // when it is zero, because Supervisor::pump_loop only stores a snapshot after
   // a successful feedback read and {q=Zero, stamp_s=0} would otherwise be
   // executed as if the arm were really at zero.
+  // q is where the arm reports it is, qd how fast it is moving; a test sets
+  // them to start somewhere other than at rest at zero.
+  kinova::JointVec q = kinova::JointVec::Zero();
+  kinova::JointVec qd = kinova::JointVec::Zero();
   kinova::interface::ArmState on_query_state() override {
     kinova::interface::ArmState s;
+    s.q = q;
+    s.qd = qd;
     s.stamp_s = 1.0;
     return s;
   }

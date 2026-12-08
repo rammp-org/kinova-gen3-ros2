@@ -22,6 +22,7 @@ from .health import (
 )
 
 _WRITE_FAILED = "The arm's status could not be saved. Tap Done to try again."
+_EARLIER_HOME = "A home move from an earlier recovery was stopped."
 
 
 class Outcome(Enum):
@@ -53,8 +54,20 @@ class Ports(Protocol):
     def set_gripper(self, closed: bool) -> str: ...
     def go_home(self, *, hold_level: bool) -> HomeCall: ...
     def cancel_home(self) -> None: ...
+
+    def unsettled_home(self) -> HomeCall | None:
+        """The last home move sent, by this session or an earlier one, while
+        it has not reported its end."""
+
+    def forget_home(self) -> None:
+        """The operator said the arm is still: stop tracking that move."""
+
     def progress(self, phase: str, pct: float, message: str) -> None: ...
-    def write_arm_normal(self) -> bool: ...
+
+    def write_arm_normal(self, cancelled: Callable[[], bool]) -> bool:
+        """True once the write is confirmed. Gives up (False) as soon as
+        `cancelled()` turns true, and does not start the write after that."""
+
     def now(self) -> float: ...
     def sleep(self, s: float) -> None: ...
 
@@ -102,6 +115,11 @@ class RecoveryEngine:
         notice = ""
         notice_case = None
         unsettled = None  # (call, why): a home move that never confirmed its end
+        # A session can end (cancel, hibernate) with its home move still
+        # stopping. Until that move reports, this session offers nothing either.
+        earlier = p.unsettled_home()
+        if earlier is not None:
+            unsettled = (earlier, _EARLIER_HOME)
         while True:
             if cancelled():
                 return self._cancel(shown)
@@ -127,6 +145,7 @@ class RecoveryEngine:
                     continue
                 shown = None
                 if button == MOTION_STOPPED_ID:
+                    p.forget_home()
                     unsettled = None
                     notice = ""
                 continue
@@ -165,7 +184,8 @@ class RecoveryEngine:
                 healthy_since = None
                 continue
             if button == "done":
-                if not p.write_arm_normal():
+                if not p.write_arm_normal(cancelled):
+                    # Cancelled meanwhile: the loop's next turn ends the session.
                     notice, notice_case = _WRITE_FAILED, case
                     continue
                 p.progress("done", 1.0, "the arm is healthy")

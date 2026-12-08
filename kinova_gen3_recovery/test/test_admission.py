@@ -36,11 +36,13 @@ def node(ros):
 @pytest.fixture
 def engine(monkeypatch):
     """Stands in for RecoveryEngine: reports what run() saw and returns `outcome`."""
-    engine = SimpleNamespace(outcome=Outcome.SUCCESS, cancelled=None, error=None)
+    engine = SimpleNamespace(
+        outcome=Outcome.SUCCESS, cancelled=None, error=None, ports=None
+    )
 
     class Engine:
         def __init__(self, ports):
-            pass
+            engine.ports = ports
 
         def run(self, cancelled):
             engine.cancelled = cancelled()
@@ -158,3 +160,19 @@ def test_a_lower_ui_control_generation_counts_as_a_bridge_restart(node):
         node._on_ui_control_status(SimpleNamespace(generation=generation))
 
     assert node.bridge_restarts() == before + 1
+
+
+def test_an_unresolved_home_move_does_not_block_admission_but_reaches_the_session(
+    node, engine
+):
+    # A home move the last session left unresolved: the next goal is still
+    # admitted (the engine holds its commands back, not the slot).
+    pending = Mock()
+    pending.done.return_value = False
+    node.home_call = pending
+
+    assert admit(node) == GoalResponse.ACCEPT
+    assert admit(node) == GoalResponse.REJECT
+    node._on_execute(goal_handle())
+    assert engine.ports.unsettled_home() is pending
+    assert admit(node) == GoalResponse.ACCEPT

@@ -38,6 +38,10 @@ the tool’s starting tilt. The panel displays the result of the selected move.
 Done writes `system_status.arm` back to `normal` and returns SUCCESS only once
 the orchestrator has confirmed the write. If the write fails, the panel stays
 up with "The arm's status could not be saved" and Done can be tapped again.
+A hibernation or cancel that arrives while the orchestrator is slow to answer
+ends the wait at once and the session returns CANCELLED: no write is started
+after that, but one already sent cannot be taken back and may still be applied.
+A write confirmed before the engine noticed the cancel still returns SUCCESS.
 
 ### Home moves that do not end cleanly
 
@@ -61,6 +65,15 @@ moving" with one button, **Arm has stopped**, and offers no gripper, home or
 Done command, so nothing can overlap a move that is still running. The panel
 goes away when the move reports its result after all, or when the operator
 taps the button. The feedback phase is `motion_unknown` meanwhile.
+
+The node, not the session, keeps the last home move. A session that is
+hibernated or cancelled asks its move to stop and ends without waiting for the
+answer. If the next session starts before that move has reported its end, it
+opens with the same panel ("A home move from an earlier recovery was stopped
+...") and offers nothing else until the move reports or the operator taps
+**Arm has stopped**. That answer is remembered: later sessions do not ask
+again. The next execute goal is still accepted as usual. Only its commands
+wait.
 
 The engine runs one recovery at a time: a second execute goal is rejected until
 the first has ended. If the UI bridge restarts during a recovery, the engine sees

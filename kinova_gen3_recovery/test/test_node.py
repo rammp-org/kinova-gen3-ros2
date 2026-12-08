@@ -14,7 +14,7 @@ pytest.importorskip("rclpy")
 from action_msgs.msg import GoalStatus  # noqa: E402
 
 from kinova_gen3_recovery import node as node_module  # noqa: E402
-from kinova_gen3_recovery.node import ArmRecoveryNode, _HomeCall  # noqa: E402
+from kinova_gen3_recovery.node import ArmRecoveryNode, _HomeCall, _Ports  # noqa: E402
 
 
 class FakeFuture:
@@ -200,7 +200,7 @@ def test_write_arm_normal_is_true_once_the_orchestrator_confirms():
 
 def test_write_arm_normal_fails_when_the_services_are_missing():
     node = world_state()
-    node._write_ws.wait_for_service.return_value = False
+    node._write_ws.service_is_ready.return_value = False
     assert ArmRecoveryNode.write_arm_normal(node) is False
     node._write_ws.call_async.assert_not_called()
 
@@ -238,3 +238,120 @@ def test_write_arm_normal_fails_when_a_call_raises():
     failed.set(error=RuntimeError("service call failed"))
     node._write_ws.call_async.return_value = failed
     assert ArmRecoveryNode.write_arm_normal(node) is False
+
+
+# write_arm_normal gives up when the session is cancelled.
+
+
+@pytest.fixture
+def long_timeouts(monkeypatch):
+    # Far longer than the test may take: only the cancel can end the wait.
+    monkeypatch.setattr(node_module, "CALL_TIMEOUT_S", 30.0)
+
+
+def promptly(call):
+    import time
+
+    start = time.monotonic()
+    result = call()
+    assert time.monotonic() - start < 2.0
+    return result
+
+
+def test_write_arm_normal_stops_waiting_for_the_services_when_cancelled(long_timeouts):
+    node = world_state()
+    node._get_ws.service_is_ready.return_value = False
+    assert (
+        promptly(lambda: ArmRecoveryNode.write_arm_normal(node, lambda: True)) is False
+    )
+    node._get_ws.call_async.assert_not_called()
+
+
+def test_write_arm_normal_stops_waiting_for_the_read_when_cancelled(long_timeouts):
+    node = world_state()
+    node._get_ws.call_async.return_value = FakeFuture()
+    assert (
+        promptly(lambda: ArmRecoveryNode.write_arm_normal(node, lambda: True)) is False
+    )
+    node._write_ws.call_async.assert_not_called()
+
+
+def test_write_arm_normal_sends_no_write_once_cancelled(long_timeouts):
+    # Cancelled between the read and the write: the session no longer owns
+    # the arm's status, so nothing is written for it.
+    node = world_state()
+    cancelled = lambda: node._get_ws.call_async.called  # noqa: E731
+    assert promptly(lambda: ArmRecoveryNode.write_arm_normal(node, cancelled)) is False
+    node._write_ws.call_async.assert_not_called()
+
+
+def test_write_arm_normal_stops_waiting_for_the_confirmation_when_cancelled(
+    long_timeouts,
+):
+    node = world_state()
+    node._write_ws.call_async.return_value = FakeFuture()
+    cancelled = lambda: node._write_ws.call_async.called  # noqa: E731
+    assert promptly(lambda: ArmRecoveryNode.write_arm_normal(node, cancelled)) is False
+
+
+def test_write_arm_normal_counts_a_confirmation_that_already_arrived(long_timeouts):
+    node = world_state()
+    cancelled = lambda: node._write_ws.call_async.called  # noqa: E731
+    assert promptly(lambda: ArmRecoveryNode.write_arm_normal(node, cancelled)) is True
+
+
+# The home move is the node's, not the session's.
+
+
+def session(node, token):
+    from rammp_orchestrator_interfaces.action import ExecuteAction
+
+    request = ExecuteAction.Goal(token=[token] * 16)
+    return _Ports(node, None, SimpleNamespace(request=request))
+
+
+def arm_node():
+    client = Mock()
+    client.send_goal_async.side_effect = lambda goal: FakeFuture()
+    return SimpleNamespace(home_client=client, home_call=None)
+
+
+def test_a_home_move_left_unresolved_is_seen_by_the_next_session():
+    node = arm_node()
+    assert session(node, 1).unsettled_home() is None
+    first = session(node, 1)
+    call = first.go_home(hold_level=False)
+    first.cancel_home()  # the session was cancelled; the server has not answered
+
+    second = session(node, 2)
+    assert second.unsettled_home() is call
+    # The goal is accepted after its session ended: it is still cancelled.
+    handle = goal_handle()
+    call._goal.set(handle)
+    handle.cancel_goal_async.assert_called_once()
+    assert second.unsettled_home() is call  # accepted, cancel asked, no result yet
+    handle.get_result_async.return_value.set(reply(GoalStatus.STATUS_CANCELED, -6))
+    assert second.unsettled_home() is None
+
+
+def test_forgetting_a_home_move_keeps_its_late_acceptance_cancelled():
+    node = arm_node()
+    first = session(node, 1)
+    call = first.go_home(hold_level=False)
+    first.cancel_home()
+
+    second = session(node, 2)
+    second.forget_home()  # the operator said the arm is still
+    assert second.unsettled_home() is None
+    handle = goal_handle()
+    call._goal.set(handle)
+    handle.cancel_goal_async.assert_called_once()
+
+
+def test_cancel_home_reaches_a_move_sent_by_an_earlier_session():
+    node = arm_node()
+    call = session(node, 1).go_home(hold_level=True)
+    handle = goal_handle()
+    call._goal.set(handle)
+    session(node, 2).cancel_home()
+    handle.cancel_goal_async.assert_called_once()

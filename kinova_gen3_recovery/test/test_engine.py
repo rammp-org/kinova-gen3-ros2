@@ -65,7 +65,8 @@ class FakePorts:
     step handlers (`on_clear`, `on_recover`) change it like the driver would.
     `taps` buttons are pressed, one per poll, while a panel with a button is
     shown. `show_delay` / `cancel_panel_delay` make the UI slow; `on_ui` runs
-    once such a UI call has taken its time."""
+    once such a UI call has taken its time. Like the node, it outlives a run:
+    `home` is still there for the next session's `run()`."""
 
     def __init__(self, statuses, taps=0, step_delay=1.0):
         self.t = 0.0
@@ -85,6 +86,7 @@ class FakePorts:
         self.make_home = lambda: FakeHome(self, delay=self.step_delay)
         self.home = None
         self.write_replies = []  # one per Done; True once it runs out
+        self.write_delay = 0.0  # how long the orchestrator takes to confirm
         self.confirms_stopped = 0  # taps on "Arm has stopped"
 
     # Ports
@@ -150,11 +152,23 @@ class FakePorts:
         if self.home is not None:
             self.home.cancel()
 
+    def unsettled_home(self):
+        return None if self.home is None or self.home.done() else self.home
+
+    def forget_home(self):
+        self._event("forget_home")
+        self.home = None
+
     def progress(self, phase, pct, message):
         self.progress_times.append(self.t)
 
-    def write_arm_normal(self):
+    def write_arm_normal(self, cancelled):
         self._event("normal")
+        confirmed_at = self.t + self.write_delay
+        while self.t < confirmed_at:
+            if cancelled():
+                return False
+            self.t += 0.01
         return self.write_replies.pop(0) if self.write_replies else True
 
     def now(self):
@@ -832,3 +846,127 @@ def test_contact_stop_with_a_fault_then_the_usual_contact_and_estop_handling():
     assert "red button on the arm is released" in with_button[1]["message"]
     assert with_button[2]["message"].startswith("The arm stopped because it touched")
     assert with_button[3]["message"].startswith("Something is still touching the arm")
+
+
+# A home move outlives the session that sent it.
+
+
+def commands(p):
+    return [n for n in p.names() if n in ("home", "gripper", "normal", "clear")]
+
+
+def session_cancelled_mid_home(p, at=5.0):
+    """Session 1: GO HOME, then hibernated `at` seconds in. Returns the move."""
+    p.ready_commands = ["go_home"]
+    assert run(p, cancelled=lambda: p.t >= at) is Outcome.CANCELLED
+    assert p.home.cancelled  # asked to stop as the session ended
+    p.events.clear()
+    p.event_times.clear()
+    return p.home
+
+
+def test_home_unresolved_when_its_session_ended_gates_the_next_session():
+    p = FakePorts(diag.healthy())
+    p.make_home = lambda: FakeHome(p, delay=None, cancel_delay=None)  # server gone
+    first = session_cancelled_mid_home(p)
+
+    p.ready_commands = ["open_gripper", "go_home_level", "done"]
+    p.make_home = lambda: FakeHome(p)
+    original_sleep = p.sleep
+
+    def sleep(s):
+        original_sleep(s)
+        if p.t >= 60 and "confirm_stopped" not in p.names():
+            p.confirms_stopped = 1
+
+    p.sleep = sleep
+    assert run(p) is Outcome.SUCCESS
+    opening = p.shown()[0]
+    assert unknown(opening)
+    assert opening["message"].startswith("A home move from an earlier recovery")
+    assert "may still be moving" in opening["message"]
+    # Nothing was commanded, and Done was not offered, until the operator
+    # said the arm was still.
+    names = p.names()
+    confirmed = names.index("confirm_stopped")
+    assert commands(p) == ["gripper", "home", "normal"]
+    assert not any(n in ("gripper", "home", "normal") for n in names[:confirmed])
+    assert p.first("gripper") >= 60
+    assert not first.done()  # it never did report; the operator reconciled it
+    assert p.home is not first
+
+
+def test_next_session_clears_itself_when_the_earlier_home_settles():
+    p = FakePorts(diag.healthy())
+    p.make_home = lambda: FakeHome(p, delay=None, cancel_delay=20.0)  # slow to stop
+    session_cancelled_mid_home(p)
+    started = p.t
+
+    p.ready_commands = ["go_home", "done"]
+    p.make_home = lambda: FakeHome(p)
+    assert run(p) is Outcome.SUCCESS
+    assert unknown(p.shown()[0])
+    assert "confirm_stopped" not in p.names()
+    assert p.first("home") - started >= 19.0  # not before the first one ended
+    assert any("Home move stopped." in panel["message"] for panel in p.shown())
+    assert commands(p) == ["home", "normal"]
+
+
+def test_next_session_is_untouched_once_the_earlier_home_has_settled():
+    p = FakePorts(diag.healthy())
+    p.make_home = lambda: FakeHome(p, delay=30.0, cancel_delay=0.5)
+    session_cancelled_mid_home(p)
+    p.t += 1.0  # the cancel has landed by the time the next session starts
+
+    p.ready_commands = ["go_home", "done"]
+    assert run(p) is Outcome.SUCCESS
+    assert not any(unknown(panel) for panel in p.shown())
+    assert commands(p) == ["home", "normal"]
+
+
+def test_hibernate_while_motion_is_unknown_keeps_it_unknown_next_session():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["go_home"]
+    p.make_home = lambda: FakeHome(p, delay=None, cancel_delay=None)
+    assert run(p, cancelled=lambda: p.t >= 100) is Outcome.CANCELLED
+    assert unknown(p.shown()[-1])
+    p.events.clear()
+    p.event_times.clear()
+
+    p.ready_commands = ["go_home", "done"]
+    assert run(p, cancelled=lambda: p.t >= 200) is Outcome.CANCELLED
+    assert [unknown(panel) for panel in p.shown()] == [True]
+    assert commands(p) == []
+
+
+def test_operator_confirmation_is_not_asked_again_by_the_next_session():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["go_home", "done"]
+    p.make_home = lambda: FakeHome(p, delay=None, cancel_delay=None)
+    p.confirms_stopped = 1
+    assert run(p) is Outcome.SUCCESS
+    assert "forget_home" in p.names()
+    p.events.clear()
+    p.event_times.clear()
+
+    p.ready_commands = ["done"]
+    assert run(p) is Outcome.SUCCESS
+    assert not any(unknown(panel) for panel in p.shown())
+
+
+# Done while the orchestrator is slow to confirm.
+
+
+def test_done_gives_the_session_back_when_cancelled_before_the_write_confirms():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["done"]
+    p.write_delay = 30.0
+    assert run(p, cancelled=lambda: p.t >= 5) is Outcome.CANCELLED
+    assert p.t <= 5.5  # not held for the rest of the write
+    assert p.names().count("normal") == 1
+
+
+def test_done_whose_write_was_confirmed_succeeds_even_if_cancelled_meanwhile():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["done"]
+    assert run(p, cancelled=lambda: "normal" in p.names()) is Outcome.SUCCESS

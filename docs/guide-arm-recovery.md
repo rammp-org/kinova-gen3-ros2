@@ -31,7 +31,8 @@ If a home move is stopped (a new fault, or it took too long) and never reports
 that it ended, the panel says the arm may still be moving and shows only **Arm
 has stopped**. Keep clear of the arm, and use the emergency stop if it must
 stop now. Tap the button once the arm is still. The other commands come back
-after that.
+after that. The same panel opens a recovery that starts while a home move from
+the one before it has not yet reported that it stopped.
 
 Booting from park needs no tap. The arm parks with joint 4 about 0.1 rad past its
 limit, and at the first connect the driver moves it back inside without being

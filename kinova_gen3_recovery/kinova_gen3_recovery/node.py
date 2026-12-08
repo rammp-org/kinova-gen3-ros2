@@ -47,9 +47,11 @@ CALL_TIMEOUT_S = 10.0  # orchestrator / UI bridge round trips
 PANEL_RETRY_S = 2.0  # re-open a panel the bridge rejected or aborted
 
 
-def _wait(future, timeout_s):
+def _wait(future, timeout_s, cancelled=lambda: False):
     start = time.monotonic()
-    while not future.done() and time.monotonic() - start < timeout_s:
+    while (
+        not future.done() and time.monotonic() - start < timeout_s and not cancelled()
+    ):
         time.sleep(0.01)
     return future.result() if future.done() else None
 
@@ -357,8 +359,6 @@ class _Ports:
         self._node, self._panel, self._goal_handle = node, panel, goal_handle
         self._token = list(bytes(goal_handle.request.token))
 
-        self._home = None
-
     def health(self):
         return health_from_diagnostics(self._node.latest_statuses())
 
@@ -403,12 +403,21 @@ class _Ports:
             sender_id=ENGINE_ID,
             token=self._token,
         )
-        self._home = _HomeCall(client.send_goal_async(goal))
-        return self._home
+        # Kept on the node: the move can outlive this session.
+        self._node.home_call = _HomeCall(client.send_goal_async(goal))
+        return self._node.home_call
 
     def cancel_home(self):
-        if self._home is not None:
-            self._home.cancel()
+        if self._node.home_call is not None:
+            self._node.home_call.cancel()
+
+    def unsettled_home(self):
+        call = self._node.home_call
+        return None if call is None or call.done() else call
+
+    def forget_home(self):
+        # A cancel already asked for still reaches a goal accepted late.
+        self._node.home_call = None
 
     def progress(self, phase, pct, message):
         feedback = ExecuteAction.Feedback()
@@ -419,8 +428,8 @@ class _Ports:
         self._goal_handle.publish_feedback(feedback)
         self._node.get_logger().info(f"[arm] {phase}: {message}")
 
-    def write_arm_normal(self):
-        return self._node.write_arm_normal()
+    def write_arm_normal(self, cancelled):
+        return self._node.write_arm_normal(cancelled)
 
     def now(self):
         return time.monotonic()
@@ -436,6 +445,9 @@ class ArmRecoveryNode(Node):
         self._lock = threading.Lock()
         self._statuses = {}  # task name -> (receive time, status dict)
         self._executing = False  # the one session slot: _on_goal to _on_execute's end
+        # The last home move sent. It outlives its session: until it reports
+        # its end, or the operator says the arm is still, no session commands.
+        self.home_call = None
         self._ui_generation = None
         self._ui_restarts = 0
         self._hibernate = threading.Event()
@@ -531,44 +543,66 @@ class ArmRecoveryNode(Node):
             return _Done((False, f"/{name} is not available"))
         return _TriggerCall(client.call_async(Trigger.Request()))
 
-    def write_arm_normal(self):
+    def write_arm_normal(self, cancelled=lambda: False):
         """Read-merge-write system_status.arm, like the reference's
         _RemoteSystemWorldStateProxy (needed until rammp-orchestrator#9).
-        True only once the orchestrator has confirmed the write."""
+        True only once the orchestrator has confirmed the write.
+
+        Every wait ends as soon as `cancelled()` turns true, so a slow
+        orchestrator cannot hold a cancelled session's slot, and no write is
+        started after that. One already sent cannot be taken back: it may
+        still be applied."""
         log = self.get_logger()
-        if not self._get_ws.wait_for_service(
-            timeout_sec=CALL_TIMEOUT_S
-        ) or not self._write_ws.wait_for_service(timeout_sec=CALL_TIMEOUT_S):
-            log.warning(
-                "world-state services unavailable; system_status.arm not written"
-            )
-            return False
+        start = time.monotonic()
+        while not (
+            self._get_ws.service_is_ready() and self._write_ws.service_is_ready()
+        ):
+            if cancelled() or time.monotonic() - start >= CALL_TIMEOUT_S:
+                log.warning(
+                    "world-state services unavailable; system_status.arm not written"
+                )
+                return False
+            time.sleep(0.05)
+        sent = False
         try:
             got = _wait(
-                self._get_ws.call_async(GetWorldState.Request()), CALL_TIMEOUT_S
+                self._get_ws.call_async(GetWorldState.Request()),
+                CALL_TIMEOUT_S,
+                cancelled,
             )
-            if got is None:
-                log.warning("get_world_state timed out; system_status.arm not written")
+            if got is None or cancelled():
+                why = "cancelled" if cancelled() else "get_world_state timed out"
+                log.warning(f"{why}; system_status.arm not written")
                 return False
             snapshot = json.loads(got.snapshot_json or "{}")
             arm = dict((snapshot.get("system_status") or {}).get("arm", {}))
             arm.update(state="normal", error_code="", message="")
             updates = json.dumps({"system_status": {"arm": arm}})
+            sent = True
             wrote = _wait(
                 self._write_ws.call_async(
                     WriteWorldState.Request(updates_json=updates)
                 ),
                 CALL_TIMEOUT_S,
+                cancelled,
             )
         except Exception as e:  # a failed call or an unreadable snapshot
             log.warning(
-                f"world-state update failed ({e}); system_status.arm not written"
+                f"world-state update failed ({e}); system_status.arm "
+                + ("write unconfirmed" if sent else "not written")
             )
             return False
-        if wrote is None or not wrote.success:
-            reason = "timed out" if wrote is None else wrote.message
+        if wrote is None:
+            why = "cancelled" if cancelled() else "timed out"
             log.warning(
-                f"write_world_state failed ({reason}); system_status.arm not written"
+                f"write_world_state {why} before it was confirmed; "
+                "system_status.arm may or may not be written"
+            )
+            return False
+        if not wrote.success:
+            log.warning(
+                f"write_world_state failed ({wrote.message}); "
+                "system_status.arm not written"
             )
             return False
         return True

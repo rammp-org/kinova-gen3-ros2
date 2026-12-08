@@ -38,7 +38,7 @@ repositories:
     # This commit adds JointLimitsStatus.checked, which the Joint limits task and
     # /recover_joint_limits read. It is not on GitHub until #125's review fixes
     # are pushed: until then build against a local checkout of it.
-    version: b95476db14d64f809c845b4c73fd2efb603e6508
+    version: f9cf5d2a88d78189c2310a72390c158ed2768643
   RAMMP-CuRobo:
     type: git
     url: https://github.com/rammp-org/RAMMP-CuRobo.git

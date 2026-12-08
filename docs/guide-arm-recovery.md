@@ -16,9 +16,13 @@ everything is healthy.
 | A joint is past its limit                          | A joint is past its limit.                        | `/recover_joint_limits`: a slow move of that joint only, back inside.                                                               |
 | A joint is moving back inside its limits           | Moving the arm back inside its limits. No button. | Nothing; it waits.                                                                                                                  |
 
-A failed step keeps the button up as **Try again**. The engine never gives up on its
-own, and it never moves the arm itself: the only motion is the driver's, inside
-`/clear_faults` and `/recover_joint_limits`.
+A failed step keeps the button up as **Try again**. While a joint is outside
+its limits, **Open gripper** and **Close gripper** are also available.
+
+After two seconds of healthy readings, the panel stays open. You can operate
+the gripper, select **GO HOME** to plan and execute a move to the configured
+home preset, or tap **Done** to finish recovery. The panel reports when it
+sends a gripper command and shows the outcome of a home move.
 
 Booting from park needs no tap. The arm parks with joint 4 about 0.1 rad past its
 limit, and at the first connect the driver moves it back inside without being

@@ -16,11 +16,14 @@ bridge, and runs one step each time the user taps it:
 | Recovering                                | "Moving the arm back inside its limits", no button              | (nothing; it waits)                                                                                         |
 
 After each step it reads the health again, so a clear that leaves a joint out
-of limits is followed by a joint-limit recovery on the next tap. Once every
-task reads healthy for 2 s it sets `system_status.arm` back to `normal` in the
-world state and returns SUCCESS. If the fault clears on its own, the panel is
-taken down and it finishes the same way. It never returns FAILED; it ends with
-CANCELLED only when hibernated or cancelled. It never moves the arm itself.
+of limits is followed by a joint-limit recovery on the next tap. When a joint is out of limits, Open gripper and Close gripper are also available.
+
+After two healthy seconds the panel offers **Open gripper**, **Close gripper**,
+**GO HOME** and **Done**. The gripper buttons publish one tokened setpoint on
+`/setpoint/gripper`. GO HOME runs the configured `home` preset through
+`/go_to_preset` with the execute goal's token and displays the result. A new
+fault or hibernation requests cancellation of an active home move. Done writes
+`system_status.arm` back to `normal` and returns SUCCESS.
 
 ## Run
 
@@ -42,7 +45,7 @@ into the world state:
 ros2 service call /rammp_orchestrator/write_world_state rammp_orchestrator_interfaces/srv/WriteWorldState '{updates_json: "{\"system_status\": {\"arm\": {\"state\": \"error\", \"error_code\": \"arm_fault\", \"message\": \"test\"}}}"}'
 ```
 
-With a healthy arm the engine finishes after 2 s and writes `normal` back.
+With a healthy arm the engine offers the command panel after 2 s.
 With a real fault on the arm it shows the panel for that case.
 
 ## Tests

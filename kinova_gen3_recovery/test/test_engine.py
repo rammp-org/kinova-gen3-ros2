@@ -31,6 +31,7 @@ class FakePorts:
     def __init__(self, statuses, taps=0, step_delay=1.0):
         self.t = 0.0
         self.statuses = statuses
+        self.ready_commands = ["done"]
         self.taps = taps
         self.step_delay = step_delay
         self.on_clear = lambda: (True, "cleared")
@@ -52,6 +53,11 @@ class FakePorts:
         self.events.append(("cancel",))
 
     def poll_button(self):
+        if self.panel and any(b["button_id"] == "done" for b in self.panel["buttons"]):
+            if self.ready_commands:
+                self.panel = None
+                return self.ready_commands.pop(0)
+            return None
         if self.taps and self.panel and self.panel["buttons"]:
             self.taps -= 1
             self.panel = None  # a tap ends the bridge goal
@@ -66,6 +72,17 @@ class FakePorts:
     def recover_joint_limits(self):
         self.events.append(("recover",))
         return FakeCall(self, self.on_recover(), self.step_delay)
+
+    def set_gripper(self, closed):
+        self.events.append(("gripper", closed))
+        return "Command sent."
+
+    def go_home(self):
+        self.events.append(("home",))
+        return FakeCall(self, (True, "Reached home."), self.step_delay)
+
+    def cancel_home(self):
+        self.events.append(("cancel_home",))
 
     def progress(self, phase, pct, message):
         self.progress_times.append(self.t)
@@ -226,7 +243,7 @@ def test_fault_persists_offers_try_again_then_clears_again():
     assert run(p) is Outcome.SUCCESS
     assert p.steps() == ["clear", "clear"]
     labels = [s["buttons"][0]["label"] for s in p.shown() if s["buttons"]]
-    assert labels == ["Recover arm", "Try again"]
+    assert labels == ["Recover arm", "Try again", "Open gripper"]
     retry = [s for s in p.shown() if s["buttons"]][1]
     assert "Check that the red button on the arm is released" in retry["message"]
 
@@ -244,7 +261,7 @@ def test_failed_step_with_unchanged_case_offers_try_again():
     p.on_clear = clear
     assert run(p) is Outcome.SUCCESS
     labels = [s["buttons"][0]["label"] for s in p.shown() if s["buttons"]]
-    assert labels == ["Recover arm", "Try again"]
+    assert labels == ["Recover arm", "Try again", "Open gripper"]
 
 
 def test_contact_stop_still_pressing_does_not_clear():
@@ -258,7 +275,7 @@ def test_contact_stop_still_pressing_does_not_clear():
 
     def poll():
         button = original_poll()
-        if button:  # the hand comes off after the first tap
+        if button == BUTTON_ID:  # the hand comes off after the recovery tap
             p.statuses = [
                 diag.link_running(),
                 diag.contact_stopped(),
@@ -333,14 +350,20 @@ def test_self_clearing_fault_cancels_the_panel_and_succeeds():
     p.sleep = sleep
     assert run(p) is Outcome.SUCCESS
     assert p.steps() == []
-    assert p.names()[-2:] == ["cancel", "normal"]
+    assert p.names()[-2:] == ["show", "normal"]
 
 
-def test_healthy_at_start_succeeds_without_a_panel():
+def test_healthy_at_start_offers_commands_after_hold():
     p = FakePorts(diag.healthy())
     assert run(p) is Outcome.SUCCESS
-    assert p.shown() == []
-    assert p.names() == ["normal"]
+    assert p.t >= 2
+    assert [b["button_id"] for b in p.shown()[0]["buttons"]] == [
+        "open_gripper",
+        "close_gripper",
+        "go_home",
+        "done",
+    ]
+    assert p.names() == ["show", "normal"]
 
 
 # Panel only re-sent on change.
@@ -357,7 +380,7 @@ def test_panel_is_not_resent_while_unchanged():
 
     p.sleep = sleep
     run(p)
-    assert len(p.shown()) == 1
+    assert len(p.shown()) == 2  # fault then healthy
 
 
 # Feedback cadence.
@@ -425,4 +448,29 @@ def test_hibernate_during_a_step_returns_cancelled():
     )
     assert run(p, cancelled=lambda: p.t >= 5) is Outcome.CANCELLED
     assert p.steps() == ["recover"]
+    assert "normal" not in p.names()
+
+
+def test_operator_can_command_gripper_and_home_before_done():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["open_gripper", "close_gripper", "go_home", "done"]
+    assert run(p) is Outcome.SUCCESS
+    commands = [e for e in p.events if e[0] in ("gripper", "home", "normal")]
+    assert commands == [("gripper", False), ("gripper", True), ("home",), ("normal",)]
+    assert "Reached home." in p.shown()[-1]["message"]
+
+
+def test_hibernate_during_home_requests_cancel():
+    p = FakePorts(diag.healthy(), step_delay=30)
+    p.ready_commands = ["go_home"]
+    assert run(p, cancelled=lambda: p.t >= 5) is Outcome.CANCELLED
+    assert "cancel_home" in p.names()
+    assert "normal" not in p.names()
+
+
+def test_operator_can_leave_ready_panel_open():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = []
+    assert run(p, cancelled=lambda: p.t >= 25) is Outcome.CANCELLED
+    assert len(p.shown()) == 1
     assert "normal" not in p.names()

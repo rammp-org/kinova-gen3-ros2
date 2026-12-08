@@ -116,6 +116,7 @@ def still_pressing(h: ArmHealth) -> bool:
 
 
 _MESSAGES = {
+    Case.HEALTHY: "The arm is ready.",
     Case.UNREACHABLE: "Waiting for the arm. Check that it is switched on and connected.",
     Case.CONTACT_STOP: "The arm stopped because it touched something. "
     "Move anything touching it out of the way first.",
@@ -139,10 +140,21 @@ def panel_for(case: Case, first: bool, still_touching: bool = False) -> dict:
     `still_touching`: the last tap on a contact stop found it still pressed."""
     message = _STILL_TOUCHING if still_touching else _MESSAGES[case]
     buttons = []
-    if case not in _NO_BUTTON:
+    if case not in (*_NO_BUTTON, Case.HEALTHY):
         retry = not first or still_touching or case is Case.FAULT_PERSISTS
         label = "Try again" if retry else "Recover arm"
         buttons = [{"button_id": BUTTON_ID, "label": label, "style": "normal"}]
+    if case in (Case.HEALTHY, Case.OUT_OF_LIMITS):
+        commands = [
+            ("open_gripper", "Open gripper"),
+            ("close_gripper", "Close gripper"),
+        ]
+        if case is Case.HEALTHY:
+            commands.extend([("go_home", "GO HOME"), ("done", "Done")])
+        buttons.extend(
+            {"button_id": command, "label": label, "style": "normal"}
+            for command, label in commands
+        )
     return {"title": TITLE, "message": message, "buttons": buttons}
 
 

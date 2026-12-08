@@ -4,7 +4,7 @@ Modelled on rammp-orchestrator's reference `ros/system_engine_node.py`:
 registers with the orchestrator as the engine that recovers the "arm" domain,
 re-registers every 5 s, serves `~/execute_action` and `~/hibernate`, and talks
 to the UI bridge directly for its panel. Arm health comes from /diagnostics;
-the only arm calls are /clear_faults and /recover_joint_limits.
+manual commands use the execute goal token.
 """
 
 from __future__ import annotations
@@ -19,6 +19,9 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallb
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 
+from action_msgs.msg import GoalStatus
+from rammp_arm_interfaces.action import GoToPreset
+from rammp_arm_interfaces.msg import GripperSetpoint
 from diagnostic_msgs.msg import DiagnosticArray
 from std_srvs.srv import Trigger
 from rammp_orchestrator_interfaces.action import ExecuteAction
@@ -70,6 +73,48 @@ class _TriggerCall:
     def result(self):
         r = self._future.result()
         return (False, "no reply") if r is None else (r.success, r.message)
+
+
+class _HomeCall:
+    """Track acceptance and execution, including cancellation before acceptance."""
+
+    def __init__(self, future):
+        self._goal = future
+        self._result = None
+        self._cancelled = False
+
+    def done(self):
+        if not self._goal.done():
+            return False
+        handle = self._goal.result()
+        if not handle.accepted:
+            return True
+        if self._result is None:
+            self._result = handle.get_result_async()
+        return self._result.done()
+
+    def result(self):
+        if self._result is None:
+            return False, "GO HOME was rejected."
+        response = self._result.result()
+        if (
+            response.status == GoalStatus.STATUS_SUCCEEDED
+            and response.result.error_code == 0
+        ):
+            return True, "Reached the home preset."
+        return False, response.result.error_string or "GO HOME did not finish."
+
+    def cancel(self):
+        if self._cancelled or (self._result is not None and self._result.done()):
+            return
+        self._cancelled = True
+
+        def cancel_accepted(future):
+            handle = future.result()
+            if handle is not None and handle.accepted:
+                handle.cancel_goal_async()
+
+        self._goal.add_done_callback(cancel_accepted)
 
 
 class _Panel:
@@ -170,6 +215,8 @@ class _Ports:
     def __init__(self, node, panel, goal_handle):
         self._node, self._panel, self._goal_handle = node, panel, goal_handle
 
+        self._home = None
+
     def health(self):
         return health_from_diagnostics(self._node.latest_statuses())
 
@@ -187,6 +234,36 @@ class _Ports:
 
     def recover_joint_limits(self):
         return self._node.trigger(self._node.recover_client, "recover_joint_limits")
+
+    def set_gripper(self, closed):
+        pub = self._node.gripper
+        if not pub.get_subscription_count():
+            return "Gripper command unavailable."
+        pub.publish(
+            GripperSetpoint(
+                position=float(closed),
+                speed=0.5,
+                force=0.5,
+                token=list(self._goal_handle.request.token),
+            )
+        )
+        return "Close command sent." if closed else "Open command sent."
+
+    def go_home(self):
+        client = self._node.home_client
+        if not client.server_is_ready():
+            return _Done((False, "GO HOME is unavailable."))
+        goal = GoToPreset.Goal(
+            preset_name="home",
+            sender_id=ENGINE_ID,
+            token=list(self._goal_handle.request.token),
+        )
+        self._home = _HomeCall(client.send_goal_async(goal))
+        return self._home
+
+    def cancel_home(self):
+        if self._home is not None:
+            self._home.cancel()
 
     def progress(self, phase, pct, message):
         feedback = ExecuteAction.Feedback()
@@ -229,6 +306,10 @@ class ArmRecoveryNode(Node):
         )
         self.recover_client = self.create_client(
             Trigger, "/recover_joint_limits", callback_group=cbg
+        )
+        self.gripper = self.create_publisher(GripperSetpoint, "/setpoint/gripper", 1)
+        self.home_client = ActionClient(
+            self, GoToPreset, "/go_to_preset", callback_group=cbg
         )
         self._ui_client = ActionClient(
             self,
@@ -333,7 +414,7 @@ class ArmRecoveryNode(Node):
         token = bytes(goal.token)
         if token == bytes(16):
             self.get_logger().warning(
-                "execute goal carries no token; the UI bridge may " "refuse the panel"
+                "execute goal carries no token; the UI bridge may refuse the panel"
             )
         self.get_logger().info(f"[{goal.action_id}] recovering: {goal.params_json}")
         self._hibernate.clear()
@@ -414,7 +495,7 @@ class ArmRecoveryNode(Node):
                 )
             else:
                 self.get_logger().warning(
-                    f"registration heartbeat failed ({message}); " "retrying every 5 s"
+                    f"registration heartbeat failed ({message}); retrying every 5 s"
                 )
         self._last_registration_ok = ok
 

@@ -2,8 +2,7 @@
 
 Pure (no ROS): everything it touches goes through `Ports`, so the tests drive
 it with a fake arm, a fake UI and a fake clock. node.py supplies the real ports.
-The engine never moves the arm itself; motion only happens inside the driver's
-/clear_faults and /recover_joint_limits.
+Operator commands use the arm interfaces through the execute goal's ports.
 """
 
 from __future__ import annotations
@@ -12,7 +11,6 @@ from enum import Enum
 from typing import Callable, Protocol
 
 from .health import (
-    BUTTON_ID,
     ArmHealth,
     Case,
     classify,
@@ -41,6 +39,9 @@ class Ports(Protocol):
     def poll_button(self) -> str | None: ...
     def clear_faults(self) -> Call: ...
     def recover_joint_limits(self) -> Call: ...
+    def set_gripper(self, closed: bool) -> str: ...
+    def go_home(self) -> Call: ...
+    def cancel_home(self) -> None: ...
     def progress(self, phase: str, pct: float, message: str) -> None: ...
     def write_arm_normal(self) -> None: ...
     def now(self) -> float: ...
@@ -48,7 +49,7 @@ class Ports(Protocol):
 
 
 class RecoveryEngine:
-    """One `run()` per execute goal. Ends with SUCCESS once the arm has read
+    """One `run()` per execute goal. Ends with SUCCESS on Done once the arm has read
     healthy for `healthy_hold_s` (after writing system_status.arm normal), or
     CANCELLED when `cancelled()` turns true. Never fails on its own: a failed
     step leaves the case's panel up with "Try again"."""
@@ -79,6 +80,8 @@ class RecoveryEngine:
         still_touching = False
         shown = None  # the panel the bridge is showing, None if none
         healthy_since = None
+        notice = ""
+        notice_case = None
         while True:
             if cancelled():
                 return self._cancel(shown)
@@ -87,31 +90,77 @@ class RecoveryEngine:
             if case is Case.HEALTHY:
                 if healthy_since is None:
                     healthy_since = p.now()
-                if p.now() - healthy_since >= self._healthy_hold_s:
-                    if shown is not None:
-                        p.cancel_panel()
-                    p.write_arm_normal()
-                    p.progress("done", 1.0, "the arm is healthy")
-                    return Outcome.SUCCESS
-                self._tick("waiting", "the arm reads healthy")
-                p.sleep(self._poll_period_s)
-                continue
-            healthy_since = None
+                if p.now() - healthy_since < self._healthy_hold_s:
+                    self._tick("waiting", "Checking arm health")
+                    p.sleep(self._poll_period_s)
+                    continue
+            else:
+                healthy_since = None
+            if notice_case != case:
+                notice = ""
             if case is not Case.CONTACT_STOP:
                 still_touching = False
 
             panel = panel_for(case, first=not tapped, still_touching=still_touching)
+            if notice:
+                panel["message"] += " " + notice
             if panel != shown:
                 p.show(panel)
                 shown = panel
             self._tick(case.value, panel["message"])
 
-            if p.poll_button() != BUTTON_ID:
+            button = p.poll_button()
+            if button is None:
                 p.sleep(self._poll_period_s)
                 continue
             shown = None  # a tap ends the bridge's goal
-            if case in (Case.UNREACHABLE, Case.RECOVERING):
-                continue  # a late tap on a panel that has just lost its button
+            if button not in {item["button_id"] for item in panel["buttons"]}:
+                continue
+            if cancelled():
+                return self._cancel(shown)
+            if classify(p.health()) != case:
+                healthy_since = None
+                continue
+            if button == "done":
+                p.write_arm_normal()
+                p.progress("done", 1.0, "the arm is healthy")
+                return Outcome.SUCCESS
+            if button in ("open_gripper", "close_gripper"):
+                notice = p.set_gripper(closed=button == "close_gripper")
+                notice_case = case
+                continue
+            if button == "go_home":
+                busy = dict(panel, message="Moving to the home preset.", buttons=[])
+                p.show(busy)
+                shown = busy
+                if cancelled() or classify(p.health()) is not Case.HEALTHY:
+                    healthy_since = None
+                    continue
+                try:
+                    call = p.go_home()
+                    stop_requested = False
+                    start = p.now()
+                    while not call.done():
+                        if cancelled():
+                            return self._cancel(busy)
+                        if not stop_requested and (
+                            classify(p.health()) is not Case.HEALTHY
+                            or p.now() - start >= self._step_timeout_s
+                        ):
+                            p.cancel_home()
+                            stop_requested = True
+                        self._tick(
+                            "go_home",
+                            "Stopping GO HOME" if stop_requested else busy["message"],
+                        )
+                        p.sleep(self._poll_period_s)
+                    _, notice = call.result()
+                finally:
+                    p.cancel_home()
+                healthy_since = None
+                notice_case = case
+                continue
+            notice = ""
             tapped = True
             if case is Case.CONTACT_STOP and still_pressing(h):
                 still_touching = True

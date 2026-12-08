@@ -1138,14 +1138,95 @@ def test_a_real_contact_stop_beside_a_limits_placeholder_still_clears_on_tap():
     assert p.steps() == ["clear"]
 
 
-def test_a_real_contact_stop_without_a_link_reading_clears_on_the_operators_check():
-    stopped = [diag.link_running(), diag.contact_stopped(FROZEN), diag.limits_within()]
-    p = FakePorts(placeholders_for(stopped, "Arm link"), taps=1)
+# A contact stop while the link has not said what state it is in.
+
+LINK_REPORTS_AT = 20.0
+
+
+def contact_stop_with_unknown_link(unknown, then_link, taps):
+    """A latched contact stop whose residual is over its threshold. The link
+    is `unknown` (a status, or None for none at all) until LINK_REPORTS_AT,
+    when `then_link` arrives. Three presses are forced on the engine early in
+    that interval, though the waiting panel has no button to press."""
+    rest = [diag.contact_stopped(FROZEN), diag.limits_within()]
+    p = FakePorts(rest + ([unknown] if unknown else []), taps=taps)
+    original_sleep, original_poll = p.sleep, p.poll_button
+    forced = [BUTTON_ID] * 3
+    reports = [] if then_link is None else [then_link]
+
+    def sleep(s):
+        original_sleep(s)
+        if reports and p.t >= LINK_REPORTS_AT:
+            p.statuses = rest + [reports.pop()]
+
+    def poll():
+        if forced and 1.0 <= p.t < LINK_REPORTS_AT:
+            p._event("forced_tap")
+            return forced.pop()
+        return original_poll()
+
+    p.sleep, p.poll_button = sleep, poll
+    return p
+
+
+UNKNOWN_LINKS = [diag.starting_up("Arm link"), None, diag.link_connecting()]
+UNKNOWN_IDS = ["placeholder", "missing", "connecting"]
+
+
+@pytest.mark.parametrize("unknown", UNKNOWN_LINKS, ids=UNKNOWN_IDS)
+def test_contact_stop_with_an_unknown_link_cannot_be_cleared_by_a_tap(unknown):
+    p = contact_stop_with_unknown_link(unknown, then_link=None, taps=5)
+    assert run(p, cancelled=lambda: p.t >= 60) is Outcome.CANCELLED
+    assert p.names().count("forced_tap") == 3
+    assert p.steps() == []  # /clear_faults was never called
+    assert "tap" not in p.names()  # and no panel ever had a button to tap
+    assert all(panel["buttons"] == [] for panel in p.shown())
+    assert all(m["message"].startswith("Waiting for the arm") for m in p.shown())
+
+
+@pytest.mark.parametrize("unknown", UNKNOWN_LINKS, ids=UNKNOWN_IDS)
+def test_contact_stop_then_a_running_link_goes_by_the_live_residual(unknown):
+    p = contact_stop_with_unknown_link(unknown, diag.link_running(), taps=2)
+    p.on_clear = becomes(p, diag.healthy())
+    taps = []
+    original_poll = p.poll_button
+
+    def poll():
+        button = original_poll()
+        if button == BUTTON_ID and p.t >= LINK_REPORTS_AT:
+            taps.append(p.t)
+            if len(taps) == 1:  # the hand comes off after the refused tap
+                p.statuses = [
+                    diag.link_running(),
+                    diag.contact_stopped(),
+                    diag.limits_within(),
+                ]
+        return button
+
+    p.poll_button = poll
+    assert run(p) is Outcome.SUCCESS
+    assert p.steps() == ["clear"]
+    assert p.first("clear") >= LINK_REPORTS_AT
+    with_button = [panel for panel in p.shown() if panel["buttons"]]
+    assert with_button[0]["message"].startswith("The arm stopped because it touched")
+    assert "fault" not in with_button[0]["message"]
+    # The first real tap found the live residual over its threshold.
+    assert with_button[1]["message"].startswith("Something is still touching the arm")
+    assert len(taps) == 2
+
+
+@pytest.mark.parametrize("unknown", UNKNOWN_LINKS, ids=UNKNOWN_IDS)
+def test_contact_stop_then_a_faulted_link_clears_on_the_operators_check(unknown):
+    faulted = diag.link_faulted("the arm reports a fault")
+    p = contact_stop_with_unknown_link(unknown, faulted, taps=1)
     p.on_clear = becomes(p, diag.healthy())
     assert run(p) is Outcome.SUCCESS
-    assert "touched something" in p.shown()[0]["message"]
-    assert not any("Something is still" in panel["message"] for panel in p.shown())
     assert p.steps() == ["clear"]
+    assert p.first("clear") >= LINK_REPORTS_AT
+    with_button = [panel for panel in p.shown() if panel["buttons"]]
+    assert "also reports a fault" in with_button[0]["message"]
+    assert "red button on the arm is released" in with_button[0]["message"]
+    assert not any("Something is still" in panel["message"] for panel in p.shown())
 
 
 def test_a_node_restart_after_healthy_takes_done_away():

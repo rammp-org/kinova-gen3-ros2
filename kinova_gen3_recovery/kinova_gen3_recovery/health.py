@@ -5,8 +5,8 @@ Pure (no ROS). The kinova node publishes three diagnostics tasks this reads:
 that has not been seen counts as "waiting for the arm", never as healthy, and
 so do joint limits the driver has not checked on this run's feedback. A task
 still at diagnostic_updater's "Node starting up" has not been seen either. A
-fault or a contact stop that a task did report stays visible beside tasks that
-have not reported.
+link fault that was reported stays visible beside tasks that have not reported,
+and so does a contact stop once the link has said whether it is running.
 """
 
 from __future__ import annotations
@@ -96,19 +96,22 @@ def classify(h: ArmHealth) -> Case:
     # A task that has not reported (None) is never read as healthy, but it does
     # not hide what the others did report: a contact stop and a link fault are
     # decided before anything asks for the tasks they do not depend on.
-    if h.link is not None and (
-        h.link.level == STALE or h.link.values.get("link_state") == "connecting"
+    #
+    # Everything depends on the link, though. Until it has said whether it is
+    # running, a latched contact stop offers no clear either: the observer may
+    # be live with something pressing on the arm, or frozen, and only the
+    # link's own report tells which.
+    if (
+        h.link is None
+        or h.link.level == STALE
+        or h.link.values.get("link_state") == "connecting"
     ):
         return Case.UNREACHABLE
     if h.contact is not None and h.contact.level == ERROR:
         # The contact observer only runs while the link does. With the link
         # faulted its reading is frozen at the end of the last run, so this is
-        # not a contact stop whose residual can be trusted. Nor is it with no
-        # word from the link at all.
-        running = h.link is not None and h.link.level == OK
-        return Case.CONTACT_STOP if running else Case.CONTACT_AND_FAULT
-    if h.link is None:
-        return Case.UNREACHABLE
+        # not a contact stop whose residual can be trusted.
+        return Case.CONTACT_STOP if h.link.level == OK else Case.CONTACT_AND_FAULT
     if h.link.level != OK:
         reason = h.link.values.get("reason") or h.link.message
         for prefix, case in _FAULT_REASONS:

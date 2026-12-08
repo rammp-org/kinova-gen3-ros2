@@ -386,13 +386,31 @@ def test_a_real_contact_stop_shows_beside_a_limits_placeholder():
 
 
 @pytest.mark.parametrize("placeholders", [["Arm link"], ["Arm link", "Joint limits"]])
-def test_a_real_contact_stop_without_a_link_reading_is_not_read_as_live(placeholders):
+@pytest.mark.parametrize("missing", [False, True])
+def test_a_contact_stop_without_a_link_report_waits_with_no_button(
+    placeholders, missing
+):
+    # The link may be running, and the contact observer with it: there is no
+    # telling yet whether the residual is live, so no clear is offered.
     pressing = diag.contact_stopped("[0.10, 6.20, 0.30, 0.10, 0.05, 0.02, 0.01]")
     statuses = with_placeholders(
         [diag.link_running(), pressing, diag.limits_within()], *placeholders
     )
-    assert case_of(*statuses) is Case.CONTACT_AND_FAULT
+    if missing:  # no Arm link status at all, not even the placeholder
+        statuses = [s for s in statuses if not s["name"].endswith("Arm link")]
+    case = case_of(*statuses)
+    assert case is Case.UNREACHABLE
+    assert panel_for(case, first=True)["buttons"] == []
     assert not still_pressing(health_from_diagnostics(statuses))
+
+
+def test_the_contact_and_fault_panel_is_only_for_a_link_that_reports_a_fault():
+    stopped = diag.contact_stopped()
+    faulted = diag.link_faulted("the arm reports a fault")
+    assert case_of(faulted, stopped, diag.limits_within()) is Case.CONTACT_AND_FAULT
+    for link in (diag.starting_up("Arm link"), diag.link_connecting(), None):
+        statuses = [stopped, diag.limits_within()] + ([link] if link else [])
+        assert case_of(*statuses) is Case.UNREACHABLE
 
 
 def test_a_connecting_link_beside_placeholders_is_unreachable():

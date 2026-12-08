@@ -31,9 +31,12 @@ however long it lasts, so the arm is never healthy and Done is never offered
 on it. A task counts as seen once its status carries the task's own value
 (`link_state`, `phase`, `state`). Tasks that have reported are still read: a
 link fault or a contact stop keeps its button while the other tasks are
-starting up. A contact stop with no word yet from `Arm link` is handled like
-the contact stop with a link fault above, since its residual cannot be taken
-as live.
+starting up. `Arm link` is the exception, because everything else is read
+against it: until it has reported (and while it is `connecting`), the case is
+"Arm unreachable" with no button, a latched contact stop included. Whether
+that stop's residual is live depends on whether the link is running, so no
+clear is offered until the link says: running, and the live residual decides;
+faulted, and it is the contact stop with a link fault above.
 
 After each step it reads the health again, so a clear that leaves a joint out
 of limits is followed by a joint-limit recovery on the next tap. When a joint is out of limits, Open gripper and Close gripper are also available.

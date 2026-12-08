@@ -16,5 +16,6 @@ export default {
   'guide-goto-actions': 'Planned moves',
   'guide-goto-ee-pose': 'Going to an EE pose',
   'guide-arm-recovery': 'Recovering the arm',
+  panel: 'Arm control panel',
   troubleshooting: 'Troubleshooting'
 }

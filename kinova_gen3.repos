@@ -34,17 +34,17 @@ repositories:
     # https, not ssh: docker/Dockerfile vcs-imports this with no key in the
     # image. The core repo is public, so an anonymous clone works.
     url: https://github.com/rammp-org/kinova-gen3-driver.git
-    # v2.0.0: ArmLink, contact detection, the gains contract, KortexTransport
-    # rx_priority / rx_cpu, and the global speed scale this node compiles against.
-    version: v2.0.0
+    # Driver PR #125 supplies the recovery API used by this hardware test build.
+    version: 2b257020e71de31179da0c727f70e5535c351965
   RAMMP-CuRobo:
     type: git
     url: https://github.com/rammp-org/RAMMP-CuRobo.git
-    # v2.0.0: plans in arm_mount with arm_ joint names (#38) and carries the
-    # Blend action GoToEEPoses / GoToJointConfigs compile against (#48). Goes
-    # together with rammp-interfaces-ros2 v2.1.0, which arrives via the
-    # rammp-base 2.2.0-jp6 image -- see the Dockerfile FROM.
-    version: v2.0.0
+    # v2.1.0: PlanToPose.preferred_joints (#83) and PlanToJoints.hold (#84),
+    # appended with defaults meaning today's behaviour; still plans in arm_mount
+    # with arm_ joint names and carries the Blend action. Goes together with
+    # rammp-interfaces-ros2 v2.3.0, which arrives via the rammp-base 2.4.0-jp6
+    # image -- see the Dockerfile FROM.
+    version: v2.1.0
     # Only rammp_curobo_interfaces is a build dep (dependency-free IDL, no GPU stack).
     # Builds must scope colcon with --packages-up-to kinova_gen3_ros2 so the GPU
     # packages are skipped.

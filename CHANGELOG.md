@@ -13,6 +13,38 @@
   the UI bridge, and calls `/clear_faults` and `/recover_joint_limits` until every arm
   task is OK. Until rammp-orchestrator#9 lands nothing calls it automatically.
 
+## 2.2.0 — 2026-12-05
+
+A minor release. `GoToPreset` serves `orientation_hold` (`HOLD_LEVEL`), so a held
+container goes to a preset without tipping, and `/go_to_ee_pose` takes
+`preferred_joints`, the arm configuration a pose goal should end near. Both are fields
+appended to their goals with defaults meaning today's behaviour. The new
+`kinova_gen3_panel` package adds a web page for testing the arm. The image builds on
+`rammp-base:2.4.0-jp6` (rammp-interfaces-ros2 2.3.0) and pins RAMMP-CuRobo v2.1.0, which
+plans both new fields; deploy them together.
+
+- `/go_to_ee_pose` takes `preferred_joints` (#92): the arm configuration a pose goal
+  should end near, forwarded to RAMMP-CuRobo's `PlanToPose.preferred_joints`. Empty
+  means today's behaviour; a length other than 0 or 7, or a non-finite value, is
+  refused. Needs rammp-interfaces-ros2 v2.3.0 (via `rammp-base:2.4.0-jp6`) and
+  RAMMP-CuRobo v2.1.0, the pins below.
+  *Do:* nothing; a goal without the field behaves as before.
+- `GoToPreset` serves `orientation_hold` (`HOLD_LEVEL`): the arm carries a held object to the
+  preset keeping its tilt, forwarded to RAMMP-CuRobo's `PlanToJoints.hold`. Needs
+  rammp-interfaces-ros2 v2.3.0 (via `rammp-base:2.4.0-jp6`) and RAMMP-CuRobo v2.1.0, the
+  pins below. *Do:* nothing; a goal without the field behaves as before.
+- New package `kinova_gen3_panel`: a web page and rclpy node (`arm_panel`) for testing the
+  arm through the arm node, with jogging, planned moves, an e-stop and live data. It has
+  no authentication and binds all interfaces by default; see `docs/panel.md`.
+- The image builds `FROM rammp-base:2.4.0-jp6` (was `2.2.0-jp6`), which carries
+  rammp-interfaces-ros2 2.3.0. 2.2.0 added `AddObstacles` and `CollisionBox`, which
+  this node does not use; 2.3.0 appends `GoToEEPose.preferred_joints` and
+  `GoToPreset.orientation_hold`, which this node serves (#93, #94). The
+  base's Cyclone config is unchanged.
+- `kinova_gen3.repos` pins RAMMP-CuRobo `v2.1.0` (was `v2.0.0`). Its
+  `rammp_curobo_interfaces` appends `PlanToPose.preferred_joints` and
+  `PlanToJoints.hold`, which this node sends (#93, #94).
+
 ## 2.1.0 — 2026-11-16
 
 A minor release. The model can carry Kinova's sensor puck between the flange and the

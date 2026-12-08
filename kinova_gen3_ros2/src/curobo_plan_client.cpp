@@ -33,6 +33,23 @@ uint8_t to_planner(uint8_t hold) {
   }
 }
 
+// As to_planner(), for a joint-space plan: GoToPreset's holds to
+// PlanToJoints's. Neither defines HOLD_FIXED, so it (and anything else) is
+// refused.
+uint8_t to_planner_joints(uint8_t hold) {
+  using Arm = rammp_arm_interfaces::action::GoToPreset::Goal;
+  using Planner = CuroboPlanClient::PlanToJoints::Goal;
+  switch (hold) {
+  case Arm::HOLD_NONE:
+    return Planner::HOLD_NONE;
+  case Arm::HOLD_LEVEL:
+    return Planner::HOLD_LEVEL;
+  default:
+    throw std::invalid_argument("unknown orientation hold mode " +
+                                std::to_string(hold));
+  }
+}
+
 // Shared dispatch for every plan action. Only the goal type differs; the
 // exactly-once contract, the type-erased cancel and the result mapping are
 // identical, so they live here once rather than being duplicated per action.
@@ -122,9 +139,18 @@ void CuroboPlanClient::plan(const geometry_msgs::msg::Pose &target,
 void CuroboPlanClient::plan(const geometry_msgs::msg::Pose &target,
                             const std::vector<double> &start_joints,
                             uint8_t hold, FeedbackCb on_fb, DoneCb on_done) {
+  plan(target, start_joints, hold, {}, std::move(on_fb), std::move(on_done));
+}
+
+void CuroboPlanClient::plan(const geometry_msgs::msg::Pose &target,
+                            const std::vector<double> &start_joints,
+                            uint8_t hold,
+                            const std::vector<double> &preferred_joints,
+                            FeedbackCb on_fb, DoneCb on_done) {
   PlanToPose::Goal goal;
   goal.target = target;
   goal.start_joints = start_joints; // plan from where the arm actually is
+  goal.preferred_joints = preferred_joints;
   try {
     goal.hold = to_planner(hold);
   } catch (const std::invalid_argument &e) {
@@ -140,10 +166,17 @@ void CuroboPlanClient::plan(const geometry_msgs::msg::Pose &target,
 
 void CuroboPlanClient::plan_to_joints(const std::vector<double> &target_joints,
                                       const std::vector<double> &start_joints,
-                                      FeedbackCb on_fb, DoneCb on_done) {
+                                      uint8_t hold, FeedbackCb on_fb,
+                                      DoneCb on_done) {
   PlanToJoints::Goal goal;
   goal.target_joints = target_joints;
   goal.start_joints = start_joints; // plan from where the arm actually is
+  try {
+    goal.hold = to_planner_joints(hold);
+  } catch (const std::invalid_argument &e) {
+    on_done({false, e.what(), {}, 0.0}); // as plan(): never a silent HOLD_NONE
+    return;
+  }
   dispatch_plan<PlanToJoints>(client_joints_, goal, m_, active_cancel_,
                               std::move(on_fb), std::move(on_done));
 }

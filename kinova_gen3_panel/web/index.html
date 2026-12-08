@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arm control panel · Kinova Gen3</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="vendor/fonts/fonts.css">
+<link rel="stylesheet" href="vendor/ax/tokens.css">
+<link rel="stylesheet" href="panel.css">
+<script src="vendor/ax/ax-charts.js"></script>
+<script src="vendor/ax/ax-fx.js"></script>
+<script type="importmap">{ "imports": {
+  "three": "./vendor/three/build/three.module.js",
+  "three/addons/": "./vendor/three/examples/jsm/",
+  "three/examples/jsm/": "./vendor/three/examples/jsm/" } }</script>
+</head>
+<body class="ax">
+<header class="bar" id="bar">
+  <div class="ax-mast mast">
+    <div class="mast-left">
+      <h1>Arm control panel</h1>
+      <div class="ax-meta meta">
+        <span class="ax-status" id="linkState">Connecting</span>
+        <span class="ax-status" id="live">No data</span>
+        <span id="arbitration" hidden>arbitration off</span>
+        <span class="ax-status" id="estopState" hidden></span>
+      </div>
+    </div>
+    <div class="ctl">
+      <div class="owner"><span class="ax-label">Control</span><span class="ax-status" id="owner">Unknown</span></div>
+      <button class="ax-btn" id="takeBtn" data-fx="ripple" disabled>Take control</button>
+      <button class="ax-btn" id="takeoverBtn" hidden>Take over</button>
+      <button class="ax-btn" id="releaseBtn" hidden>Release</button>
+      <button class="ax-btn" id="estopReleaseBtn" hidden>Release e-stop</button>
+      <button class="estop" id="estopBtn" title="E-stop (Escape)">E-STOP<small>Esc</small></button>
+    </div>
+  </div>
+  <div class="notice" id="notice" hidden></div>
+</header>
+
+<main class="ax-page page">
+  <section class="ax-tiles tiles">
+    <div class="ax-tile tile-wide">
+      <div class="ax-label">Joints</div>
+      <table class="jt">
+        <thead><tr><th>Joint</th><th class="num">Angle, °</th><th class="num">Velocity, °/s</th><th class="num">Torque, N·m</th></tr></thead>
+        <tbody id="jointRows"></tbody>
+      </table>
+    </div>
+    <div class="ax-tile">
+      <div class="ax-label">End effector pose</div>
+      <div class="cells" id="eePose"></div>
+      <div class="ax-sub">arm_mount frame</div>
+    </div>
+    <div class="ax-tile">
+      <div class="ax-label">End effector wrench</div>
+      <div class="cells" id="eeWrench"></div>
+      <div class="ax-sub">estimated at the tool</div>
+    </div>
+    <div class="ax-tile">
+      <div class="ax-label">Gripper</div>
+      <div class="ax-value" id="gripVal">—<small>% closed</small></div>
+      <div class="ax-sub" id="gripSub">no data</div>
+    </div>
+    <div class="ax-tile">
+      <div class="ax-label">Speed scale</div>
+      <div class="ax-value" id="scaleVal">—<small>%</small></div>
+      <div class="ax-sub">driver global scale</div>
+    </div>
+    <div class="ax-tile">
+      <div class="ax-label">Control owner</div>
+      <div class="ax-value owner-val" id="ownerVal">—</div>
+      <div class="ax-sub" id="ownerSub">no data</div>
+    </div>
+    <div class="ax-tile">
+      <div class="ax-label">Jog stream</div>
+      <div class="ax-value owner-val" id="jogVal">—</div>
+      <div class="ax-sub" id="jogSub">no data</div>
+    </div>
+  </section>
+
+  <section class="ax-grid main">
+    <div class="ax-panel view-panel">
+      <div class="panel-head">
+        <div>
+          <h2>Arm</h2>
+          <div class="ax-cap">From /arm/robot_description, moving with /joint_states. Click a link to find its jog row.</div>
+        </div>
+        <div class="toggles">
+          <label class="check"><input type="checkbox" id="showCollision"> URDF collision</label>
+          <label class="check" id="curoboToggle"><input type="checkbox" id="showCurobo" checked> cuRobo spheres and world</label>
+        </div>
+      </div>
+      <p class="why" id="curoboWhy" hidden></p>
+      <div class="view" id="view"><div class="ax-viewport-hint">Drag to orbit · scroll to zoom</div><p class="view-empty" id="viewEmpty">No robot description from the panel node yet.</p></div>
+    </div>
+
+    <div class="ax-panel jog-panel">
+      <h2>Jog</h2>
+      <div class="ax-cap">Hold a button or key to move. Let go to stop.</div>
+      <div data-need="arm">
+        <p class="why" id="jogWhy" hidden></p>
+        <div class="jog-opts">
+          <div class="seg" role="group" aria-label="Frame">
+            <button class="ax-btn" id="frameMount" aria-pressed="true" data-cmd>Mount frame</button>
+            <button class="ax-btn" id="frameTool" aria-pressed="false" data-cmd>Tool frame</button>
+          </div>
+          <label class="field">Mode <select class="ax-input" id="mode" data-cmd></select></label>
+        </div>
+        <label class="field speed">
+          <span>Jog speed <b class="mono" id="jogSpeedVal">—</b></span>
+          <input class="ax-range" type="range" id="jogSpeed" min="5" max="100" step="5" value="50" data-cmd>
+          <span class="ax-sub" id="jogCaps"></span>
+        </label>
+        <div class="jog-cols">
+          <div>
+            <div class="ax-label">End effector</div>
+            <div class="jog-grid" id="eeJog"></div>
+          </div>
+          <div>
+            <div class="ax-label">Joints</div>
+            <div class="jog-grid" id="jointJog"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="ax-grid charts">
+    <div class="ax-panel">
+      <h2>Joint torque, J1 to J4</h2>
+      <div class="ax-cap">Measured torque over the last 10 s</div>
+      <div class="ax-legend" id="lg0"></div>
+      <svg id="chart0"></svg>
+      <p class="why" id="chartWhy0">Waiting for /joint_states.</p>
+    </div>
+    <div class="ax-panel">
+      <h2>Joint torque, J5 to J7</h2>
+      <div class="ax-cap">Measured torque over the last 10 s</div>
+      <div class="ax-legend" id="lg1"></div>
+      <svg id="chart1"></svg>
+      <p class="why" id="chartWhy1">Waiting for /joint_states.</p>
+    </div>
+    <div class="ax-panel">
+      <h2>End effector force</h2>
+      <div class="ax-cap">Force in the arm_mount frame over the last 10 s</div>
+      <div class="ax-legend" id="lg2"></div>
+      <svg id="chart2"></svg>
+      <p class="why" id="chartWhy2">Waiting for /ee_state.</p>
+    </div>
+  </section>
+
+  <section class="ax-grid settings">
+    <div class="ax-panel">
+      <h2>Gripper</h2>
+      <div class="ax-cap">0 % is open, 100 % is closed</div>
+      <div data-need="arm">
+        <p class="why" id="gripWhy" hidden></p>
+        <div id="gripCtl">
+          <label class="field speed">
+            <span>Target <b class="mono" id="gripTargetVal">50 %</b></span>
+            <input class="ax-range" type="range" id="gripTarget" min="0" max="100" step="5" value="50" data-cmd>
+          </label>
+          <div class="row">
+            <button class="ax-btn" id="gripMove" data-cmd>Move gripper</button>
+            <button class="ax-btn" id="gripOpen" data-cmd>Open gripper</button>
+            <button class="ax-btn" id="gripClose" data-cmd>Close gripper</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="ax-panel">
+      <h2>Faults</h2>
+      <div class="ax-cap">Arm link and contact detection, from /diagnostics</div>
+      <div class="kv"><span class="ax-label">Arm link</span><span class="ax-status" id="linkDiag">Unknown</span></div>
+      <div class="kv"><span class="ax-label">Contact</span><span class="ax-status" id="contactDiag">Unknown</span></div>
+      <div data-need="arm" class="row">
+        <button class="ax-btn" id="clearFaults" data-cmd>Clear faults</button>
+      </div>
+      <div data-need="arm recover_joint_limits" class="row">
+        <button class="ax-btn" id="recoverLimits" data-cmd>Recover joint limits</button>
+      </div>
+    </div>
+    <div class="ax-panel">
+      <h2>Settings</h2>
+      <div class="ax-cap">Driver speed scale and contact sensitivity</div>
+      <div data-need="arm">
+        <label class="field speed">
+          <span>Speed scale <b class="mono" id="scaleTargetVal">50 %</b></span>
+          <input class="ax-range" type="range" id="scaleTarget" min="5" max="100" step="5" value="50">
+          <span class="ax-sub">Lowering works from any page. Raising takes control.</span>
+        </label>
+        <div class="row"><button class="ax-btn" id="scaleSet">Set speed scale</button></div>
+        <label class="field">Contact profile
+          <select class="ax-input" id="contactProfile" data-cmd>
+            <option value="sensitive">Sensitive</option>
+            <option value="default">Default</option>
+            <option value="loose">Loose</option>
+          </select>
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <section class="ax-panel moves">
+    <h2>Planned moves</h2>
+    <div class="ax-cap">Planned by cuRobo, run by the arm node. One at a time.</div>
+    <div data-need="arm planned_moves">
+      <div class="moves-grid">
+        <div>
+          <div class="ax-label">Presets</div>
+          <div class="row" id="presets"></div>
+          <label class="field">Move speed <input class="ax-input num-in" type="number" id="moveSpeed" min="0.05" max="1" step="0.05" value="0.3"></label>
+          <div class="ax-sub">fraction of the planner's max, 0 to 1</div>
+        </div>
+        <div>
+          <div class="ax-label">Joint target, °</div>
+          <div class="target-grid" id="jointTarget"></div>
+          <div class="row">
+            <button class="ax-btn" id="jointUseCurrent">Use current</button>
+            <button class="ax-btn" id="jointGo" data-cmd>Move to joints</button>
+          </div>
+        </div>
+        <div>
+          <div class="ax-label">End effector target</div>
+          <div class="seg" role="group" aria-label="Pose target">
+            <button class="ax-btn" id="poseAbs" aria-pressed="false">Absolute</button>
+            <button class="ax-btn" id="poseRel" aria-pressed="true">Offset from current</button>
+          </div>
+          <div class="target-grid" id="poseTarget"></div>
+          <label class="field">Orientation
+            <select class="ax-input" id="poseHold">
+              <option value="none">Free</option>
+              <option value="level">Hold level</option>
+              <option value="fixed">Hold fixed</option>
+            </select>
+          </label>
+          <div class="row">
+            <button class="ax-btn" id="poseUseCurrent">Use current</button>
+            <button class="ax-btn" id="poseGo" data-cmd>Move to pose</button>
+          </div>
+        </div>
+      </div>
+      <div class="goal" id="goal">
+        <div class="goal-head"><span class="ax-label">Last move</span><span id="goalStatus" class="ax-status">None yet</span></div>
+        <div class="progress"><i id="goalBar"></i></div>
+        <div class="goal-foot"><span class="ax-sub" id="goalText">Pick a preset or a target above.</span><button class="ax-btn danger" id="goalCancel" disabled>Cancel move</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="ax-grid tables">
+    <div class="ax-panel">
+      <h2>Diagnostics</h2>
+      <div class="ax-cap">Every /diagnostics task, latest message</div>
+      <table>
+        <thead><tr><th>Task</th><th>Level</th><th>Message</th></tr></thead>
+        <tbody id="diagRows"></tbody>
+      </table>
+      <p class="why" id="diagWhy">No diagnostics from the panel node yet.</p>
+    </div>
+    <div class="ax-panel">
+      <h2>Events</h2>
+      <div class="ax-cap">What the panel node said, most recent first</div>
+      <table>
+        <thead><tr><th>Time</th><th>Level</th><th>Event</th></tr></thead>
+        <tbody id="eventRows"></tbody>
+      </table>
+      <p class="why" id="eventWhy">No events yet.</p>
+    </div>
+  </section>
+
+  <section class="keys">
+    <span class="ax-label">Keys</span>
+    <span><kbd>W</kbd><kbd>S</kbd> x</span><span><kbd>A</kbd><kbd>D</kbd> y</span><span><kbd>R</kbd><kbd>F</kbd> z</span>
+    <span><kbd>J</kbd><kbd>L</kbd> roll</span><span><kbd>I</kbd><kbd>K</kbd> pitch</span><span><kbd>U</kbd><kbd>O</kbd> yaw</span>
+    <span><kbd>Esc</kbd> e-stop</span>
+  </section>
+</main>
+
+<dialog class="ax-panel confirm" id="confirm">
+  <h2>Confirm</h2>
+  <p id="confirmText"></p>
+  <div class="row end">
+    <button class="ax-btn" id="confirmCancel">Cancel</button>
+    <button class="ax-btn primary" id="confirmOk">Take control</button>
+  </div>
+</dialog>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

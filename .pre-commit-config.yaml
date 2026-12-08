@@ -1,3 +1,5 @@
+exclude: '^kinova_gen3_panel/web/vendor/'
+
 repos:
   # 1. General housekeeping
   - repo: https://github.com/pre-commit/pre-commit-hooks

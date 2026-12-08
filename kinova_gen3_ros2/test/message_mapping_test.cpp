@@ -426,6 +426,33 @@ TEST(MessageMapping, ContactRejectionOnlyWhileLatched) {
             "stopped on unexpected contact (joint 4); call /clear_faults");
 }
 
+TEST(MessageMapping, LimitsRejectionOnlyWhileNotWithin) {
+  kinova::interface::JointLimitsStatus s;
+  s.checked = true;
+  EXPECT_FALSE(limits_rejection(s).has_value());
+  s.state = kinova::interface::JointLimitsState::kOutOfLimits;
+  s.message =
+      "joint 4 is 0.104 rad past its lower limit; call /recover_joint_limits";
+  ASSERT_TRUE(limits_rejection(s).has_value());
+  EXPECT_EQ(*limits_rejection(s), s.message);
+  s.state = kinova::interface::JointLimitsState::kRecovering;
+  s.message = "recovering: joint 4, 0.06 rad to go";
+  EXPECT_EQ(*limits_rejection(s), s.message);
+}
+
+// An unchecked status holds the previous run's fields. They are no reason to
+// refuse here: the driver decides, on this run's feedback.
+TEST(MessageMapping, LimitsRejectionLeavesAnUncheckedRunToTheDriver) {
+  kinova::interface::JointLimitsStatus s; // checked = false
+  EXPECT_FALSE(limits_rejection(s).has_value());
+  s.state = kinova::interface::JointLimitsState::kOutOfLimits;
+  s.message =
+      "joint 4 is 0.104 rad past its lower limit; call /recover_joint_limits";
+  EXPECT_FALSE(limits_rejection(s).has_value());
+  s.state = kinova::interface::JointLimitsState::kRecovering;
+  EXPECT_FALSE(limits_rejection(s).has_value());
+}
+
 TEST(MessageMapping, PlannerOverloadDefaultsToFullSpeed) {
   trajectory_msgs::msg::JointTrajectory traj;
   traj.points.resize(1);

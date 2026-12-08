@@ -179,6 +179,14 @@ contact_rejection(const kinova::interface::ContactState &s) {
   return "stopped on unexpected contact" + joint + "; call /clear_faults";
 }
 
+std::optional<std::string>
+limits_rejection(const kinova::interface::JointLimitsStatus &s) {
+  // Unchecked: the fields are the previous run's, so they are no reason.
+  if (!s.checked || s.state == kinova::interface::JointLimitsState::kWithin)
+    return std::nullopt;
+  return s.message;
+}
+
 static std::string bracketed(const std::vector<std::string> &names) {
   std::string s;
   for (const auto &n : names)

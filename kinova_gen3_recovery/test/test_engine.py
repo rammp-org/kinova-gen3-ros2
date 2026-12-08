@@ -77,8 +77,8 @@ class FakePorts:
         self.events.append(("gripper", closed))
         return "Command sent."
 
-    def go_home(self):
-        self.events.append(("home",))
+    def go_home(self, *, hold_level):
+        self.events.append(("home", hold_level))
         return FakeCall(self, (True, "Reached home."), self.step_delay)
 
     def cancel_home(self):
@@ -361,6 +361,7 @@ def test_healthy_at_start_offers_commands_after_hold():
         "open_gripper",
         "close_gripper",
         "go_home",
+        "go_home_level",
         "done",
     ]
     assert p.names() == ["show", "normal"]
@@ -453,10 +454,22 @@ def test_hibernate_during_a_step_returns_cancelled():
 
 def test_operator_can_command_gripper_and_home_before_done():
     p = FakePorts(diag.healthy())
-    p.ready_commands = ["open_gripper", "close_gripper", "go_home", "done"]
+    p.ready_commands = [
+        "open_gripper",
+        "close_gripper",
+        "go_home",
+        "go_home_level",
+        "done",
+    ]
     assert run(p) is Outcome.SUCCESS
     commands = [e for e in p.events if e[0] in ("gripper", "home", "normal")]
-    assert commands == [("gripper", False), ("gripper", True), ("home",), ("normal",)]
+    assert commands == [
+        ("gripper", False),
+        ("gripper", True),
+        ("home", False),
+        ("home", True),
+        ("normal",),
+    ]
     assert "Reached home." in p.shown()[-1]["message"]
 
 

@@ -4,7 +4,8 @@ from unittest.mock import Mock
 import pytest
 
 
-def test_home_goal_always_requests_level_with_the_session_token():
+@pytest.mark.parametrize("hold_level", [False, True])
+def test_home_goal_sends_selected_hold_with_the_session_token(hold_level):
     pytest.importorskip("rclpy")
     from rammp_arm_interfaces.action import GoToPreset
     from rammp_orchestrator_interfaces.action import ExecuteAction
@@ -17,9 +18,11 @@ def test_home_goal_always_requests_level_with_the_session_token():
         SimpleNamespace(home_client=client), None, SimpleNamespace(request=request)
     )
 
-    ports.go_home()
+    ports.go_home(hold_level=hold_level)
 
     (goal,) = client.send_goal_async.call_args.args
     assert goal.preset_name == "home"
-    assert goal.orientation_hold == GoToPreset.Goal.HOLD_LEVEL
+    assert goal.orientation_hold == (
+        GoToPreset.Goal.HOLD_LEVEL if hold_level else GoToPreset.Goal.HOLD_NONE
+    )
     assert list(goal.token) == list(request.token)

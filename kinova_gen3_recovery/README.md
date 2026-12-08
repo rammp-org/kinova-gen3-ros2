@@ -19,9 +19,11 @@ After each step it reads the health again, so a clear that leaves a joint out
 of limits is followed by a joint-limit recovery on the next tap. When a joint is out of limits, Open gripper and Close gripper are also available.
 
 After two healthy seconds the panel offers **Open gripper**, **Close gripper**,
-**GO HOME LEVEL** and **Done**. The gripper buttons publish one tokened setpoint on
-`/setpoint/gripper`. GO HOME LEVEL requests the configured `home` preset with `HOLD_LEVEL` through
-`/go_to_preset` with the execute goal's token and displays the result. The planner preserves the tool’s starting tilt. If it cannot plan that move, the panel reports the failure. A new
+**GO HOME**, **GO HOME LEVEL** and **Done**. The gripper buttons publish one tokened setpoint on
+`/setpoint/gripper`. Both home buttons request the configured `home` preset through
+`/go_to_preset` with the execute goal's token. GO HOME uses `HOLD_NONE` to
+reach the stored joint positions. GO HOME LEVEL uses `HOLD_LEVEL` to preserve
+the tool’s starting tilt. The panel displays the result of the selected move. A new
 fault or hibernation requests cancellation of an active home move. Done writes
 `system_status.arm` back to `normal` and returns SUCCESS.
 

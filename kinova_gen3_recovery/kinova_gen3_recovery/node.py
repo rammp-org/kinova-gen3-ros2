@@ -95,14 +95,14 @@ class _HomeCall:
 
     def result(self):
         if self._result is None:
-            return False, "GO HOME LEVEL was rejected."
+            return False, "Home move was rejected."
         response = self._result.result()
         if (
             response.status == GoalStatus.STATUS_SUCCEEDED
             and response.result.error_code == 0
         ):
-            return True, "GO HOME LEVEL complete."
-        return False, response.result.error_string or "GO HOME LEVEL did not finish."
+            return True, "Home move complete."
+        return False, response.result.error_string or "Home move did not finish."
 
     def cancel(self):
         if self._cancelled or (self._result is not None and self._result.done()):
@@ -250,13 +250,15 @@ class _Ports:
         )
         return "Close command sent." if closed else "Open command sent."
 
-    def go_home(self):
+    def go_home(self, *, hold_level: bool):
         client = self._node.home_client
         if not client.server_is_ready():
-            return _Done((False, "GO HOME LEVEL is unavailable."))
+            return _Done((False, "Home move is unavailable."))
         goal = GoToPreset.Goal(
             preset_name="home",
-            orientation_hold=GoToPreset.Goal.HOLD_LEVEL,
+            orientation_hold=GoToPreset.Goal.HOLD_LEVEL
+            if hold_level
+            else GoToPreset.Goal.HOLD_NONE,
             sender_id=ENGINE_ID,
             token=self._token,
         )

@@ -40,7 +40,7 @@ class Ports(Protocol):
     def clear_faults(self) -> Call: ...
     def recover_joint_limits(self) -> Call: ...
     def set_gripper(self, closed: bool) -> str: ...
-    def go_home(self) -> Call: ...
+    def go_home(self, *, hold_level: bool) -> Call: ...
     def cancel_home(self) -> None: ...
     def progress(self, phase: str, pct: float, message: str) -> None: ...
     def write_arm_normal(self) -> None: ...
@@ -129,10 +129,13 @@ class RecoveryEngine:
                 notice = p.set_gripper(closed=button == "close_gripper")
                 notice_case = case
                 continue
-            if button == "go_home":
+            if button in ("go_home", "go_home_level"):
+                hold_level = button == "go_home_level"
                 busy = dict(
                     panel,
-                    message="Moving home while holding the current tool tilt.",
+                    message="Moving home while holding the current tool tilt."
+                    if hold_level
+                    else "Moving to the home preset.",
                     buttons=[],
                 )
                 p.show(busy)
@@ -141,7 +144,7 @@ class RecoveryEngine:
                     healthy_since = None
                     continue
                 try:
-                    call = p.go_home()
+                    call = p.go_home(hold_level=hold_level)
                     stop_requested = False
                     start = p.now()
                     while not call.done():
@@ -154,8 +157,8 @@ class RecoveryEngine:
                             p.cancel_home()
                             stop_requested = True
                         self._tick(
-                            "go_home",
-                            "Stopping GO HOME LEVEL"
+                            button,
+                            "Stopping the home move"
                             if stop_requested
                             else busy["message"],
                         )

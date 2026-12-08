@@ -12,17 +12,21 @@ from __future__ import annotations
 import json
 import threading
 import time
+from functools import partial
 
 import rclpy
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 
 from action_msgs.msg import GoalStatus
 from rammp_arm_interfaces.action import GoToPreset
 from rammp_arm_interfaces.msg import GripperSetpoint
 from diagnostic_msgs.msg import DiagnosticArray
+from rammp_common_interfaces.msg import ControlStatus
+from rammp_common_interfaces.srv import AcquireControl
 from std_srvs.srv import Trigger
 from rammp_orchestrator_interfaces.action import ExecuteAction
 from rammp_orchestrator_interfaces.msg import Result, SystemCapabilityManifest
@@ -141,95 +145,209 @@ class _HomeCall:
 
 
 class _Panel:
-    """One RequestUserInput goal at a time on the UI bridge, under the execute
-    goal's token. A button press ends the goal; poll_button() hands it over."""
+    """The engine's one RequestUserInput goal on the UI bridge, under the execute
+    goal's token. A button press ends the goal; poll_button() hands it over.
+
+    show() and cancel() only record which panel is wanted; _sync() moves the
+    bridge towards it one step at a time, from the engine's poll and from every
+    reply. Nothing waits on a reply, so a late one still reaches its callback:
+    a goal the bridge accepts after its panel was replaced is cancelled rather
+    than left open there, and a press on it is dropped."""
 
     def __init__(self, node, client, token):
         self._node, self._client, self._token = node, client, token
         self._lock = threading.Lock()
-        self._handle = None
-        self._ended = threading.Event()
-        self._ended.set()
-        self._pending = None
         self._wanted = None  # the panel that should be up, None after a tap/cancel
-        self._last_attempt = 0.0
+        self._gen = 0  # one per show()/cancel(): a goal from an earlier one is stale
+        self._handle = None  # the goal open on the bridge
+        self._handle_gen = 0
+        self._cancel_at = 0.0  # when to ask (again) for a stale goal to end
+        self._call = None  # the send or acquire still waiting for its reply
+        self._call_since = 0.0
+        self._pending = None  # a press on the wanted panel, not polled yet
+        self._retry_at = 0.0
+        self._restarts = node.bridge_restarts()
+        self._regrant = False  # the bridge restarted: ui_control is gone
+        self._idle = threading.Event()  # nothing open or being sent
+        self._idle.set()
 
     def show(self, panel):
-        self.cancel()
-        self._wanted = panel
-        self._open()
+        with self._lock:
+            self._wanted, self._pending = panel, None
+            self._gen += 1
+            self._retry_at = 0.0
+        self._sync()
 
     def poll_button(self):
+        self._sync()
         with self._lock:
             button, self._pending = self._pending, None
-            open_goal = self._handle is not None
-        if (
-            button is None
-            and not open_goal
-            and self._wanted is not None
-            and time.monotonic() - self._last_attempt >= PANEL_RETRY_S
-        ):
-            self._open()
         return button
 
     def cancel(self):
-        self._wanted = None
         with self._lock:
-            handle = self._handle
-        if handle is None:
-            return
-        handle.cancel_goal_async()
-        # The bridge rejects the next goal until this one has really ended.
-        self._ended.wait(CALL_TIMEOUT_S)
+            self._wanted = self._pending = None
+            self._gen += 1
+        # The bridge takes no other goal until this one has really ended.
+        deadline = time.monotonic() + CALL_TIMEOUT_S
+        while True:
+            self._sync()
+            if self._idle.wait(0.05) or time.monotonic() >= deadline:
+                return
 
-    def _open(self):
-        self._last_attempt = time.monotonic()
-        if not self._client.wait_for_server(timeout_sec=CALL_TIMEOUT_S):
-            self._node.get_logger().warning(
-                "UI bridge request_user_input is not available"
-            )
+    def _sync(self):
+        """One step towards the wanted panel. Never blocks."""
+        step = None
+        with self._lock:
+            now = time.monotonic()
+            self._note_restart()
+            if self._call is not None and now - self._call_since >= CALL_TIMEOUT_S:
+                self._call = None  # given up on; its reply still gets handled
+            if self._handle is not None:
+                if self._handle_gen != self._gen and now >= self._cancel_at:
+                    self._cancel_at = now + CALL_TIMEOUT_S
+                    step = self._handle.cancel_goal_async
+            elif (
+                self._call is None
+                and self._wanted is not None
+                and now >= self._retry_at
+            ):
+                call = self._call = object()
+                self._call_since = now
+                if self._regrant:
+                    step = partial(self._acquire, call)
+                else:
+                    step = partial(
+                        self._send,
+                        call,
+                        self._wanted,
+                        self._gen,
+                        self._token,
+                        self._restarts,
+                    )
+            self._settle()
+        if step is not None:
+            step()
+
+    def _note_restart(self):
+        """Lock held. A new bridge process has neither our goal nor the
+        ui_control grant the orchestrator pushed (rammp-UI-bridge
+        NODE_INTERFACE.md); there is nothing left to cancel on the old one."""
+        restarts = self._node.bridge_restarts()
+        if restarts == self._restarts:
             return
+        self._node.get_logger().warning("UI bridge restarted; re-opening the panel")
+        self._restarts = restarts
+        self._handle = self._call = None
+        self._regrant = True
+        self._retry_at = 0.0
+
+    def _settle(self):
+        if self._handle is None and self._call is None:
+            self._idle.set()
+        else:
+            self._idle.clear()
+
+    def _failed(self, call, why):
+        with self._lock:
+            if self._call is call:
+                self._call = None
+                self._retry_at = time.monotonic() + PANEL_RETRY_S
+            self._settle()
+        self._node.get_logger().warning(f"{why}; retrying", throttle_duration_sec=10.0)
+
+    def _acquire(self, call):
+        """Engines get ui_control from the orchestrator, never from the bridge
+        (AcquireControl.srv). It replies with the token the bridge now holds."""
+        client = self._node.ui_acquire_client
+        if not client.service_is_ready():
+            return self._failed(
+                call, "orchestrator acquire_ui_control is not available"
+            )
+        client.call_async(AcquireControl.Request(owner_id=ENGINE_ID)).add_done_callback(
+            lambda f: self._on_grant(call, f)
+        )
+
+    def _on_grant(self, call, future):
+        try:
+            reply = future.result()
+        except Exception:
+            reply = None
+        if reply is None or not reply.accepted:
+            return self._failed(call, "ui_control was not granted")
+        with self._lock:
+            if self._call is not call:
+                return  # given up on: the acquire sent since decides the token
+            self._call = None
+            self._token, self._regrant = bytes(reply.token), False
+            self._settle()
+        self._sync()
+
+    def _send(self, call, panel, gen, token, restarts):
+        if not self._client.server_is_ready():
+            return self._failed(call, "UI bridge request_user_input is not available")
         request = {
-            "panel_json": json.dumps(self._wanted),
+            "panel_json": json.dumps(panel),
             "objects": [],
             "selected_instance_id": "",
         }
         goal = RequestUserInput.Goal(
             engine_id=ENGINE_ID,
-            token=list(self._token),
+            token=list(token),
             request_json=json.dumps(request),
         )
-        handle = _wait(self._client.send_goal_async(goal), CALL_TIMEOUT_S)
-        if handle is None or not handle.accepted:
-            self._node.get_logger().warning(
-                "UI bridge did not accept the panel; retrying"
-            )
-            return
-        with self._lock:
-            self._handle = handle
-            self._pending = None
-            self._ended.clear()
-        handle.get_result_async().add_done_callback(
-            lambda f, h=handle: self._on_result(h, f)
+        self._client.send_goal_async(goal).add_done_callback(
+            lambda f: self._on_sent(call, gen, restarts, f)
         )
 
-    def _on_result(self, handle, future):
+    def _on_sent(self, call, gen, restarts, future):
+        try:
+            handle = future.result()
+        except Exception:
+            handle = None
+        if handle is None or not handle.accepted:
+            return self._failed(call, "UI bridge did not accept the panel")
+        with self._lock:
+            self._note_restart()
+            if self._call is call:
+                self._call = None
+            # Not ours to keep: a retry already got through, or the bridge
+            # restarted since. Cancelled so it cannot stay open unwatched.
+            stray = self._handle is not None or restarts != self._restarts
+            if not stray:
+                # Kept even if its panel was replaced meanwhile: _sync() then
+                # cancels it and opens the wanted one once it has ended.
+                self._handle, self._handle_gen, self._cancel_at = handle, gen, 0.0
+            self._settle()
+        if stray:
+            handle.cancel_goal_async()
+            return
+        handle.get_result_async().add_done_callback(
+            lambda f: self._on_result(handle, gen, f)
+        )
+        self._sync()
+
+    def _on_result(self, handle, gen, future):
         try:
             result = json.loads(future.result().result.result_json or "{}")
         except Exception:  # a dead goal reads as no answer
             result = {}
         with self._lock:
             if self._handle is not handle:
-                return
+                return  # the bridge restarted under it
             self._handle = None
-            if result.get("status") == "button":
-                self._pending = result.get("button_id", "")
-                self._wanted = None
-            elif result.get("status") == "aborted":
-                self._node.get_logger().warning(
-                    f"UI bridge aborted the panel: {result.get('reason', '')}"
-                )
-            self._ended.set()
+            # A press on a panel replaced or cancelled since is not handed over.
+            if gen == self._gen:
+                if result.get("status") == "button":
+                    self._pending = result.get("button_id", "")
+                    self._wanted = None
+                else:  # the bridge ended it: put it back up
+                    self._retry_at = time.monotonic() + PANEL_RETRY_S
+                    self._node.get_logger().warning(
+                        f"UI bridge ended the panel: {result.get('reason', '')}"
+                    )
+            self._settle()
+        self._sync()
 
 
 class _Ports:
@@ -317,7 +435,9 @@ class ArmRecoveryNode(Node):
         cbg = ReentrantCallbackGroup()
         self._lock = threading.Lock()
         self._statuses = {}  # task name -> (receive time, status dict)
-        self._executing = False
+        self._executing = False  # the one session slot: _on_goal to _on_execute's end
+        self._ui_generation = None
+        self._ui_restarts = 0
         self._hibernate = threading.Event()
         self._last_registration_ok = None
 
@@ -342,6 +462,18 @@ class ArmRecoveryNode(Node):
             self,
             RequestUserInput,
             "/ui_bridge_node/request_user_input",
+            callback_group=cbg,
+        )
+        self.ui_acquire_client = self.create_client(
+            AcquireControl,
+            "/rammp_orchestrator/acquire_ui_control",
+            callback_group=cbg,
+        )
+        self.create_subscription(
+            ControlStatus,
+            "/ui_bridge_node/ui_control/status",
+            self._on_ui_control_status,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
             callback_group=cbg,
         )
         self._get_ws = self.create_client(
@@ -443,9 +575,30 @@ class ArmRecoveryNode(Node):
 
     # -- orchestrator ---------------------------------------------------------
 
+    def _on_ui_control_status(self, msg):
+        # The bridge's generation only grows while it runs, so a lower one is a
+        # new process (rammp-UI-bridge NODE_INTERFACE.md).
+        with self._lock:
+            if self._ui_generation is not None and msg.generation < self._ui_generation:
+                self._ui_restarts += 1
+            self._ui_generation = msg.generation
+
+    def bridge_restarts(self):
+        with self._lock:
+            return self._ui_restarts
+
     def _on_goal(self, _goal):
-        # One recovery at a time: a second would fight over the panel.
-        return GoalResponse.REJECT if self._executing else GoalResponse.ACCEPT
+        # One recovery at a time: a second would fight over the panel. The slot
+        # is taken here, not in _on_execute, or two goals arriving together
+        # would both find it free.
+        with self._lock:
+            if self._executing:
+                return GoalResponse.REJECT
+            self._executing = True
+            # From here on a hibernate is meant for this goal, even one that
+            # lands before _on_execute starts.
+            self._hibernate.clear()
+            return GoalResponse.ACCEPT
 
     def _on_hibernate(self, _request, response):
         self._hibernate.set()
@@ -453,23 +606,28 @@ class ArmRecoveryNode(Node):
         return response
 
     def _on_execute(self, goal_handle):
-        goal = goal_handle.request
-        token = bytes(goal.token)
-        if token == bytes(16):
-            self.get_logger().warning(
-                "execute goal carries no token; the UI bridge may refuse the panel"
-            )
-        self.get_logger().info(f"[{goal.action_id}] recovering: {goal.params_json}")
-        self._hibernate.clear()
-        self._executing = True
-        panel = _Panel(self, self._ui_client, token)
+        panel = None
         try:
+            goal = goal_handle.request
+            token = bytes(goal.token)
+            if token == bytes(16):
+                self.get_logger().warning(
+                    "execute goal carries no token; the UI bridge may refuse the panel"
+                )
+            self.get_logger().info(f"[{goal.action_id}] recovering: {goal.params_json}")
+            panel = _Panel(self, self._ui_client, token)
             outcome = RecoveryEngine(_Ports(self, panel, goal_handle)).run(
                 lambda: self._hibernate.is_set() or goal_handle.is_cancel_requested
             )
         finally:
-            panel.cancel()
-            self._executing = False
+            # rclpy runs this for every goal _on_goal accepted, cancelled ones
+            # included, so the slot is given back however the session ends.
+            try:
+                if panel is not None:
+                    panel.cancel()
+            finally:
+                with self._lock:
+                    self._executing = False
         self.get_logger().info(f"[{goal.action_id}] recovery finished: {outcome.name}")
 
         result = ExecuteAction.Result()

@@ -62,6 +62,12 @@ Done command, so nothing can overlap a move that is still running. The panel
 goes away when the move reports its result after all, or when the operator
 taps the button. The feedback phase is `motion_unknown` meanwhile.
 
+The engine runs one recovery at a time: a second execute goal is rejected until
+the first has ended. If the UI bridge restarts during a recovery, the engine sees
+the `generation` on `/ui_bridge_node/ui_control/status` go backwards, asks the
+orchestrator for `ui_control` again (`/rammp_orchestrator/acquire_ui_control`)
+and puts the current panel back up.
+
 ## Run
 
 ```sh
@@ -96,8 +102,6 @@ uv run --with pytest pytest kinova_gen3_recovery/test -q   # from the repo root
 colcon test --packages-select kinova_gen3_recovery          # in a workspace
 ```
 
-`test/test_node.py` and `test/test_home_goal.py` cover `node.py`'s home call
-and world-state write with fake futures. They import `node.py`, so they need
-rclpy and the RAMMP interfaces and are skipped where those are missing (the
-`uv run` line above); `colcon test` runs them. The rest of `node.py` is rclpy
-wiring and is not covered.
+The ROS tests cover home goals, world-state writes, UI panel recovery, and
+execute-goal admission in `test_home_goal.py`, `test_node.py`, `test_panel.py`,
+and `test_admission.py`. Run these with rclpy and the RAMMP interfaces installed.

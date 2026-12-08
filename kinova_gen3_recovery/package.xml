@@ -7,6 +7,7 @@
   <license>Proprietary</license>
   <exec_depend>action_msgs</exec_depend>
   <exec_depend>rammp_arm_interfaces</exec_depend>
+  <exec_depend>rammp_common_interfaces</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>std_srvs</exec_depend>
   <exec_depend>diagnostic_msgs</exec_depend>

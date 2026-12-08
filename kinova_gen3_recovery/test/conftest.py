@@ -1,6 +1,6 @@
 # Lets `pytest kinova_gen3_recovery/test` import the package from the source
-# tree, without colcon or rclpy. Only health.py and engine.py are tested here;
-# node.py needs rclpy and is never imported by the tests.
+# tree, without colcon or rclpy. The tests of node.py need rclpy and skip
+# themselves without it.
 import sys
 from pathlib import Path
 

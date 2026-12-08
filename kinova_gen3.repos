@@ -34,11 +34,8 @@ repositories:
     # https, not ssh: docker/Dockerfile vcs-imports this with no key in the
     # image. The core repo is public, so an anonymous clone works.
     url: https://github.com/rammp-org/kinova-gen3-driver.git
-    # Driver PR #125 supplies the recovery API used by this hardware test build.
-    # This commit adds JointLimitsStatus.checked, which the Joint limits task and
-    # /recover_joint_limits read. It is not on GitHub until #125's review fixes
-    # are pushed: until then build against a local checkout of it.
-    version: f9cf5d2a88d78189c2310a72390c158ed2768643
+    # Driver #125 provides current-run joint-limit status and recovery.
+    version: daa78f6b9bf38a72ce83dd394e5071ea31b947c3
   RAMMP-CuRobo:
     type: git
     url: https://github.com/rammp-org/RAMMP-CuRobo.git

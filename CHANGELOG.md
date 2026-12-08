@@ -15,6 +15,24 @@
   rammp-orchestrator. It reads `/diagnostics`, shows a "Recover arm" button through
   the UI bridge, and calls `/clear_faults` and `/recover_joint_limits` until every arm
   task is OK. Until rammp-orchestrator#9 lands nothing calls it automatically.
+- `go_to_preset`, `go_to_joint_config` and `go_to_ee_pose` no longer move the arm when it
+  is already at the target (#98). cuRobo answered such a goal with a trajectory out and
+  back; now the planner is skipped and the arm holds where it is when it is at rest and
+  every joint is within 0.01 rad of a joint-space target, or the tool (`arm_tool_frame`)
+  is within 2 mm and 0.01 rad of a pose target. The goal still goes through the supervisor and returns
+  `SUCCESSFUL` with no planning phase. Canceling a GoTo goal that is not
+  planning (a hold, or a plan already back from the planner) no longer cancels the plan
+  another GoTo goal is waiting on. A `go_to_ee_pose` goal whose pose is already met is not moved to
+  its `preferred_joints`. *Do:* nothing.
+- The node subscribes to `/reset` (`std_msgs/Empty`) and puts the contact thresholds back
+  on the `default` profile when a message arrives (#100), so thresholds a client set
+  with `/set_contact_thresholds` and never restored do not outlive its action. The
+  orchestrator publishes `/reset` once it has started and after every engine execution.
+  The reset is not token-gated: any node may publish it, and it applies under
+  `arbitration_mode:=enforced` (#101 revisits that). Not subscribed with
+  `contact_detection:=off`.
+  *Do:* add `/reset` to the arm node's `subscribes` in a deployment manifest. A client
+  that needs its thresholds across a `/reset` has to set them again afterwards.
 
 ## 2.2.0 — 2026-12-05
 

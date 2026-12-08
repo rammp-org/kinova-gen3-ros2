@@ -6,9 +6,11 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #include "rclcpp/rclcpp.hpp"
 #include "rcl_interfaces/msg/parameter_descriptor.hpp"
@@ -352,8 +354,27 @@ int main(int argc, char **argv) {
   // ports). Each refuses a plan whose joint_names are not the model's arm
   // joints in chain order, the names /joint_states carries.
   const std::vector<std::string> arm_joints = dyn->joint_names();
-  kinova_gen3_ros2::GoToEEPoseServer goto_server(node, router, planner,
-                                                 cb_group, arm_joints);
+  // Where the tool is, so go_to_ee_pose can tell a goal it is already at
+  // (#98). A Dynamics of its own, behind a mutex: Dynamics is not thread-safe
+  // and the servers' group is reentrant. A model without the frame costs only
+  // this check, not the node.
+  kinova_gen3_ros2::GoToEEPoseServer::ToolPoseFn tool_pose;
+  try {
+    auto tool_dyn = std::make_shared<Dynamics>(UrdfXml{*urdf_xml},
+                                               kinova_gen3_ros2::kToolFrame);
+    auto tool_m = std::make_shared<std::mutex>();
+    tool_pose = [tool_dyn, tool_m](const std::vector<double> &q) {
+      std::lock_guard<std::mutex> l(*tool_m);
+      return tool_dyn->fk(Eigen::Map<const kinova::JointVec>(q.data()));
+    };
+  } catch (const std::exception &e) {
+    RCLCPP_WARN(node->get_logger(),
+                "no usable %s in the model (%s): go_to_ee_pose plans every "
+                "goal, including one the tool is already at",
+                kinova_gen3_ros2::kToolFrame, e.what());
+  }
+  kinova_gen3_ros2::GoToEEPoseServer goto_server(
+      node, router, planner, cb_group, arm_joints, std::move(tool_pose));
   kinova_gen3_ros2::GoToJointConfigServer jc_server(node, router, planner,
                                                     cb_group, arm_joints);
   kinova_gen3_ros2::GoToPresetServer preset_server(
@@ -417,9 +438,10 @@ int main(int argc, char **argv) {
   // WARN) while a contact stop is latched.
   kinova_gen3_ros2::GripperServer gripper_server(node, arb, expect_gripper,
                                                  &arb);
-  // Wired to the Arbiter: the threshold set is gated on the token.
+  // Wired to the Arbiter: the threshold set is gated on the token. And to the
+  // Supervisor, for /reset alone: that message carries no token.
   kinova_gen3_ros2::ContactServer contact_server(
-      node, arb, contact_cfg.detection, contact_cfg.debug_topic,
+      node, arb, sup, contact_cfg.detection, contact_cfg.debug_topic,
       {js_names.begin(), js_names.begin() + kinova::kNumJoints});
   backend->set_gripper_sink(&arb);
   // 20 Hz is enough for a gripper and keeps the pump thread free of a second

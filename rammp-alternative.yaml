@@ -31,6 +31,8 @@ subscribes:
   # Required: the model, latched, from arm_state_publisher (rammp-alternative.description.yaml).
   - /arm/robot_description
   - /estop
+  # The orchestrator's: puts the contact thresholds back on the default profile.
+  - /reset
   - /setpoint/joint_position
   - /setpoint/joint_velocity
   - /setpoint/joint_torque

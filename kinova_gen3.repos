@@ -35,7 +35,7 @@ repositories:
     # image. The core repo is public, so an anonymous clone works.
     url: https://github.com/rammp-org/kinova-gen3-driver.git
     # Driver #125 provides current-run joint-limit status and recovery.
-    version: daa78f6b9bf38a72ce83dd394e5071ea31b947c3
+    version: v2.1.0
   RAMMP-CuRobo:
     type: git
     url: https://github.com/rammp-org/RAMMP-CuRobo.git

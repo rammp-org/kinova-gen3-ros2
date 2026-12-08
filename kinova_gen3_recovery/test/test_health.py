@@ -3,9 +3,11 @@ import pytest
 import diag
 from kinova_gen3_recovery.health import (
     BUTTON_ID,
+    MOTION_STOPPED_ID,
     Case,
     classify,
     health_from_diagnostics,
+    motion_unknown_panel,
     panel_for,
     still_pressing,
 )
@@ -97,14 +99,32 @@ def test_recovering():
 # Ordering and edge cases.
 
 
-def test_contact_stop_comes_before_a_link_fault():
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "the arm reports a fault",
+        "fault persists after clear",
+        "the base left low-level servoing",
+        "connection lost: UDP timeout",
+    ],
+)
+def test_contact_stop_with_a_link_fault_is_its_own_case(reason):
+    # The contact observer only runs while the link does, so this reading is
+    # frozen: neither a plain contact stop nor a plain fault.
     assert (
         case_of(
-            diag.link_faulted("the arm reports a fault"),
+            diag.link_faulted(reason),
             diag.contact_stopped(),
             diag.limits_out(),
         )
-        is Case.CONTACT_STOP
+        is Case.CONTACT_AND_FAULT
+    )
+
+
+def test_contact_stop_while_connecting_is_unreachable():
+    assert (
+        case_of(diag.link_connecting(), diag.contact_stopped(), diag.limits_within())
+        is Case.UNREACHABLE
     )
 
 
@@ -165,14 +185,30 @@ def test_level_may_arrive_as_bytes():
 
 def test_still_pressing_when_any_residual_reaches_its_threshold():
     h = health_from_diagnostics(
-        [diag.contact_stopped("[0.10, -5.00, 0.30, 0.10, 0.05, 0.02, 0.01]")]
+        [
+            diag.link_running(),
+            diag.contact_stopped("[0.10, -5.00, 0.30, 0.10, 0.05, 0.02, 0.01]"),
+        ]
     )
     assert still_pressing(h)
 
 
+@pytest.mark.parametrize(
+    "link", [diag.link_faulted("the arm reports a fault"), diag.link_connecting(), None]
+)
+def test_a_residual_frozen_by_a_stopped_link_is_not_pressing(link):
+    # Over its threshold, but read at the end of the last run: not live.
+    frozen = diag.contact_stopped("[0.10, 6.20, 0.30, 0.10, 0.05, 0.02, 0.01]")
+    statuses = [frozen] if link is None else [link, frozen]
+    assert not still_pressing(health_from_diagnostics(statuses))
+
+
 def test_not_pressing_when_every_residual_is_below_its_threshold():
     h = health_from_diagnostics(
-        [diag.contact_stopped("[0.10, -4.99, 0.30, 3.99, 1.99, 0.02, 0.01]")]
+        [
+            diag.link_running(),
+            diag.contact_stopped("[0.10, -4.99, 0.30, 3.99, 1.99, 0.02, 0.01]"),
+        ]
     )
     assert not still_pressing(h)
 
@@ -180,7 +216,7 @@ def test_not_pressing_when_every_residual_is_below_its_threshold():
 def test_not_pressing_without_contact_values():
     assert not still_pressing(health_from_diagnostics([]))
     bad = diag.contact_stopped("garbage")
-    assert not still_pressing(health_from_diagnostics([bad]))
+    assert not still_pressing(health_from_diagnostics([diag.link_running(), bad]))
 
 
 # panel_for
@@ -219,3 +255,21 @@ def test_fault_persists_always_offers_try_again():
     assert (
         panel_for(Case.FAULT_PERSISTS, first=True)["buttons"][0]["label"] == "Try again"
     )
+
+
+def test_contact_and_fault_panel_guides_both_checks_and_offers_the_clear():
+    first = panel_for(Case.CONTACT_AND_FAULT, first=True)
+    assert "touched something" in first["message"]
+    assert "red button on the arm is released" in first["message"]
+    assert first["buttons"] == [
+        {"button_id": BUTTON_ID, "label": "Recover arm", "style": "normal"}
+    ]
+    again = panel_for(Case.CONTACT_AND_FAULT, first=False)
+    assert again["buttons"][0]["label"] == "Try again"
+
+
+def test_motion_unknown_panel_offers_only_the_confirmation():
+    panel = motion_unknown_panel("The home move did not finish in time.")
+    assert panel["message"].startswith("The home move did not finish in time.")
+    assert "may still be moving" in panel["message"]
+    assert [b["button_id"] for b in panel["buttons"]] == [MOTION_STOPPED_ID]

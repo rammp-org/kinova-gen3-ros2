@@ -1,6 +1,10 @@
 import diag
 from kinova_gen3_recovery.engine import Outcome, RecoveryEngine
-from kinova_gen3_recovery.health import BUTTON_ID, health_from_diagnostics
+from kinova_gen3_recovery.health import (
+    BUTTON_ID,
+    MOTION_STOPPED_ID,
+    health_from_diagnostics,
+)
 
 ARM_FAULT = [
     diag.link_faulted("the arm reports a fault"),
@@ -22,11 +26,46 @@ class FakeCall:
         return self._reply
 
 
+class FakeHome:
+    """A home move in fake time: accepted `accept_delay` after it was sent,
+    finished `delay` after that, and a cancel settles it `cancel_delay` after
+    it lands (it cannot land before the goal is accepted). `None` for a delay
+    means never, like a server that went away."""
+
+    def __init__(self, ports, accept_delay=0.0, delay=1.0, cancel_delay=0.5):
+        never = float("inf")
+        self._ports = ports
+        self._accepted_at = never if accept_delay is None else ports.t + accept_delay
+        self._done_at = never if delay is None else self._accepted_at + delay
+        self._cancel_delay = cancel_delay
+        self._reply = (True, "Reached home.")
+        self.cancelled = False
+
+    def accepted(self):
+        return self._ports.t >= self._accepted_at
+
+    def done(self):
+        return self._ports.t >= self._done_at
+
+    def result(self):
+        return self._reply
+
+    def cancel(self):
+        if self.cancelled or self.done():
+            return
+        self.cancelled = True
+        if self._cancel_delay is not None:
+            stops_at = max(self._ports.t, self._accepted_at) + self._cancel_delay
+            if stops_at < self._done_at:
+                self._done_at, self._reply = stops_at, (False, "Home move stopped.")
+
+
 class FakePorts:
     """Fake arm + UI + clock. `statuses` is what /diagnostics reads now; the
     step handlers (`on_clear`, `on_recover`) change it like the driver would.
     `taps` buttons are pressed, one per poll, while a panel with a button is
-    shown."""
+    shown. `show_delay` / `cancel_panel_delay` make the UI slow; `on_ui` runs
+    once such a UI call has taken its time."""
 
     def __init__(self, statuses, taps=0, step_delay=1.0):
         self.t = 0.0
@@ -38,21 +77,45 @@ class FakePorts:
         self.on_recover = lambda: (True, "within limits")
         self.panel = None
         self.events = []
+        self.event_times = []
         self.progress_times = []
+        self.show_delay = lambda panel: 0.0
+        self.cancel_panel_delay = 0.0
+        self.on_ui = lambda: None
+        self.make_home = lambda: FakeHome(self, delay=self.step_delay)
+        self.home = None
+        self.write_replies = []  # one per Done; True once it runs out
+        self.confirms_stopped = 0  # taps on "Arm has stopped"
 
     # Ports
     def health(self):
         return health_from_diagnostics(self.statuses)
 
+    def _event(self, *event):
+        self.events.append(event)
+        self.event_times.append(self.t)
+
     def show(self, panel):
         self.panel = panel
-        self.events.append(("show", panel))
+        self._event("show", panel)
+        self.t += self.show_delay(panel)
+        self.on_ui()
 
     def cancel_panel(self):
         self.panel = None
-        self.events.append(("cancel",))
+        self._event("cancel")
+        self.t += self.cancel_panel_delay
+        self.on_ui()
 
     def poll_button(self):
+        ids = [b["button_id"] for b in self.panel["buttons"]] if self.panel else []
+        if MOTION_STOPPED_ID in ids:
+            if not self.confirms_stopped:
+                return None
+            self.confirms_stopped -= 1
+            self.panel = None
+            self._event("confirm_stopped")
+            return MOTION_STOPPED_ID
         if self.panel and any(b["button_id"] == "done" for b in self.panel["buttons"]):
             if self.ready_commands:
                 self.panel = None
@@ -61,34 +124,38 @@ class FakePorts:
         if self.taps and self.panel and self.panel["buttons"]:
             self.taps -= 1
             self.panel = None  # a tap ends the bridge goal
-            self.events.append(("tap",))
+            self._event("tap")
             return BUTTON_ID
         return None
 
     def clear_faults(self):
-        self.events.append(("clear",))
+        self._event("clear")
         return FakeCall(self, self.on_clear(), self.step_delay)
 
     def recover_joint_limits(self):
-        self.events.append(("recover",))
+        self._event("recover")
         return FakeCall(self, self.on_recover(), self.step_delay)
 
     def set_gripper(self, closed):
-        self.events.append(("gripper", closed))
+        self._event("gripper", closed)
         return "Command sent."
 
     def go_home(self, *, hold_level):
-        self.events.append(("home", hold_level))
-        return FakeCall(self, (True, "Reached home."), self.step_delay)
+        self._event("home", hold_level)
+        self.home = self.make_home()
+        return self.home
 
     def cancel_home(self):
-        self.events.append(("cancel_home",))
+        self._event("cancel_home")
+        if self.home is not None:
+            self.home.cancel()
 
     def progress(self, phase, pct, message):
         self.progress_times.append(self.t)
 
     def write_arm_normal(self):
-        self.events.append(("normal",))
+        self._event("normal")
+        return self.write_replies.pop(0) if self.write_replies else True
 
     def now(self):
         return self.t
@@ -106,6 +173,10 @@ class FakePorts:
 
     def shown(self):
         return [e[1] for e in self.events if e[0] == "show"]
+
+    def first(self, name):
+        """When `name` first happened."""
+        return self.event_times[self.names().index(name)]
 
 
 def run(ports, cancelled=lambda: False):
@@ -487,3 +558,277 @@ def test_operator_can_leave_ready_panel_open():
     assert run(p, cancelled=lambda: p.t >= 25) is Outcome.CANCELLED
     assert len(p.shown()) == 1
     assert "normal" not in p.names()
+
+
+# A home move is told to stop before anything that can block.
+
+
+def test_cancel_during_home_stops_the_arm_before_a_slow_panel_teardown():
+    p = FakePorts(diag.healthy(), step_delay=30)
+    p.ready_commands = ["go_home_level"]
+    p.cancel_panel_delay = 10.0  # the bridge takes its time to end the panel
+    assert run(p, cancelled=lambda: p.t >= 5) is Outcome.CANCELLED
+    names = p.names()
+    assert names.index("cancel_home") < names.index("cancel")
+    assert p.first("cancel_home") <= 5.5
+    assert p.home.cancelled
+    assert "normal" not in names
+
+
+def busy(panel):
+    return not panel["buttons"] and panel["message"].startswith("Moving")
+
+
+def test_fault_while_a_slow_busy_panel_opens_sends_no_home():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["go_home"]
+    p.show_delay = lambda panel: 20.0 if busy(panel) else 0.0
+
+    def fault_once_busy():
+        if busy(p.shown()[-1]):
+            p.statuses = ARM_FAULT
+
+    p.on_ui = fault_once_busy
+    assert run(p, cancelled=lambda: p.t >= 60) is Outcome.CANCELLED
+    assert "home" not in p.names()
+    assert p.shown()[-1]["message"].startswith("The arm reported a fault")
+
+
+def test_cancel_while_a_slow_busy_panel_opens_sends_no_home():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["go_home"]
+    p.show_delay = lambda panel: 20.0 if busy(panel) else 0.0
+    assert run(p, cancelled=lambda: p.t >= 10) is Outcome.CANCELLED
+    assert "home" not in p.names()
+
+
+# A home server that goes away never leaves the engine waiting.
+
+
+def unknown(panel):
+    return [b["button_id"] for b in panel["buttons"]] == [MOTION_STOPPED_ID]
+
+
+def test_home_never_accepted_is_cancelled_then_reads_unknown_until_confirmed():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["go_home", "go_home", "done"]
+    p.make_home = lambda: FakeHome(p, accept_delay=None)
+    original_sleep = p.sleep
+
+    def sleep(s):
+        original_sleep(s)
+        if p.t >= 120 and not p.confirms_stopped and "confirm_stopped" not in p.names():
+            # The operator sees the arm is still; the server is back by then.
+            p.confirms_stopped = 1
+            p.make_home = lambda: FakeHome(p)
+
+    p.sleep = sleep
+    assert run(p) is Outcome.SUCCESS
+    home_t0 = p.first("home")
+    assert 10.0 <= p.first("cancel_home") - home_t0 <= 10.5
+    asked = [(t, e[1]) for t, e in zip(p.event_times, p.events) if e[0] == "show"]
+    unknown_at = next(t for t, panel in asked if unknown(panel))
+    assert 20.0 <= unknown_at - home_t0 <= 20.5
+    message = next(panel for _, panel in asked if unknown(panel))["message"]
+    assert message.startswith("The home move was not accepted in time.")
+    assert "may still be moving" in message
+    # No second move, gripper command or Done until the operator confirmed.
+    names = p.names()
+    confirmed = names.index("confirm_stopped")
+    assert [n for n in names[:confirmed] if n in ("home", "gripper", "normal")] == [
+        "home"
+    ]
+    assert names[confirmed:].count("home") == 1
+    assert names[-1] == "normal"
+
+
+def test_late_acceptance_after_the_accept_timeout_is_cancelled_and_settles():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["go_home", "done"]
+    p.make_home = lambda: FakeHome(p, accept_delay=15.0, delay=30.0)
+    assert run(p) is Outcome.SUCCESS
+    assert p.home.cancelled
+    assert p.first("cancel_home") - p.first("home") <= 10.5  # before it was accepted
+    assert not any(unknown(panel) for panel in p.shown())
+    assert "Home move stopped." in p.shown()[-1]["message"]
+    assert p.names().count("home") == 1
+
+
+def test_home_server_disappearing_mid_move_reads_unknown_and_stays_cancellable():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["go_home", "go_home", "done"]
+    p.make_home = lambda: FakeHome(p, delay=None, cancel_delay=None)
+    assert run(p, cancelled=lambda: p.t >= 600) is Outcome.CANCELLED
+    home_t0 = p.first("home")
+    assert 60.0 <= p.first("cancel_home") - home_t0 <= 60.5
+    last = p.shown()[-1]
+    assert unknown(last)
+    assert last["message"].startswith("The home move did not finish in time.")
+    assert p.names().count("home") == 1
+    assert "normal" not in p.names()
+    assert p.names()[-1] == "cancel"
+    times = p.progress_times
+    assert max(b - a for a, b in zip(times, times[1:])) <= 10.0
+
+
+def test_unknown_motion_clears_itself_when_the_move_settles_late():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["go_home", "done"]
+    p.make_home = lambda: FakeHome(p, accept_delay=40.0, delay=30.0)
+    assert run(p) is Outcome.SUCCESS
+    assert any(unknown(panel) for panel in p.shown())
+    assert "confirm_stopped" not in p.names()
+    assert "Home move stopped." in p.shown()[-1]["message"]
+    assert p.names().count("home") == 1
+
+
+def test_fault_during_home_cancels_it_then_shows_the_fault():
+    p = FakePorts(diag.healthy(), step_delay=30)
+    p.ready_commands = ["go_home"]
+    original_sleep = p.sleep
+
+    def sleep(s):
+        original_sleep(s)
+        if p.t >= 8:
+            p.statuses = ARM_FAULT
+
+    p.sleep = sleep
+    assert run(p, cancelled=lambda: p.t >= 40) is Outcome.CANCELLED
+    assert p.first("cancel_home") <= 8.5
+    assert not any(unknown(panel) for panel in p.shown())
+    assert p.shown()[-1]["buttons"][0]["label"] == "Recover arm"
+
+
+def test_fault_during_home_that_never_confirms_stopping_reads_unknown_first():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["go_home"]
+    p.make_home = lambda: FakeHome(p, delay=None, cancel_delay=None)
+    original_sleep = p.sleep
+
+    def sleep(s):
+        original_sleep(s)
+        if p.t >= 8:
+            p.statuses = ARM_FAULT
+        if p.t >= 40:
+            p.confirms_stopped = 1
+
+    p.sleep = sleep
+    assert run(p, cancelled=lambda: p.t >= 60) is Outcome.CANCELLED
+    panels = [panel for panel in p.shown() if panel["buttons"]]
+    assert unknown(panels[1])
+    assert panels[1]["message"].startswith("The home move was interrupted")
+    assert panels[2]["buttons"][0]["label"] == "Recover arm"
+    assert p.steps() == []
+
+
+# Done needs the world state written.
+
+
+def test_done_with_a_failed_write_keeps_the_panel_and_retries():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["done", "done"]
+    p.write_replies = [False, True]
+    assert run(p) is Outcome.SUCCESS
+    assert p.names().count("normal") == 2
+    retry = p.shown()[-1]
+    assert "done" in [b["button_id"] for b in retry["buttons"]]
+    assert "could not be saved" in retry["message"]
+
+
+def test_done_never_succeeds_while_the_write_keeps_failing():
+    p = FakePorts(diag.healthy())
+    p.ready_commands = ["done"] * 3
+    p.write_replies = [False] * 3
+    assert run(p, cancelled=lambda: p.t >= 30) is Outcome.CANCELLED
+    assert p.names().count("normal") == 3
+    assert "done" in [b["button_id"] for b in p.shown()[-1]["buttons"]]
+
+
+# A contact stop together with a fault: the residual is frozen, not live.
+
+FROZEN = "[0.10, 6.20, 0.30, 0.10, 0.05, 0.02, 0.01]"  # over its threshold
+
+
+def test_contact_stop_with_a_fault_clears_on_tap_despite_the_frozen_residual():
+    p = FakePorts(
+        [
+            diag.link_faulted("the arm reports a fault"),
+            diag.contact_stopped(FROZEN),
+            diag.limits_within(),
+        ],
+        taps=1,
+    )
+    p.on_clear = becomes(p, diag.healthy())
+    assert run(p) is Outcome.SUCCESS
+    assert p.steps() == ["clear"]
+    first = p.shown()[0]
+    assert "touched something" in first["message"]
+    assert "red button on the arm is released" in first["message"]
+    assert first["buttons"][0]["label"] == "Recover arm"
+    assert not any("Something is still" in panel["message"] for panel in p.shown())
+
+
+def test_contact_stop_with_a_fault_then_the_usual_contact_and_estop_handling():
+    p = FakePorts(
+        [
+            diag.link_faulted("the arm reports a fault"),
+            diag.contact_stopped(FROZEN),
+            diag.limits_within(),
+        ],
+        taps=4,
+    )
+    live_stop = [diag.link_running(), diag.contact_stopped(), diag.limits_within()]
+    replies = iter(
+        [
+            # The red button is still pressed: nothing ran, the residual stays frozen.
+            (
+                [
+                    diag.link_faulted("fault persists after clear"),
+                    diag.contact_stopped(FROZEN),
+                    diag.limits_within(),
+                ],
+                (False, "contact stop cleared; fault persists after clear"),
+            ),
+            # Released: the arm runs again and trips on what still presses on it.
+            (
+                [
+                    diag.link_running(),
+                    diag.contact_stopped(FROZEN),
+                    diag.limits_within(),
+                ],
+                (True, "contact stop cleared; running"),
+            ),
+            (diag.healthy(), (True, "contact stop cleared")),
+        ]
+    )
+
+    def clear():
+        p.statuses, reply = next(replies)
+        return reply
+
+    p.on_clear = clear
+    original_poll = p.poll_button
+    taps = []
+
+    def poll():
+        button = original_poll()
+        if button == BUTTON_ID:
+            taps.append(p.t)
+            if len(taps) == 3:  # the hand comes off after the refused tap
+                p.statuses = live_stop
+        return button
+
+    p.poll_button = poll
+    assert run(p) is Outcome.SUCCESS
+    # Tap 3 found a live residual over its threshold and did not clear.
+    assert p.steps() == ["clear", "clear", "clear"]
+    with_button = [panel for panel in p.shown() if panel["buttons"]]
+    assert [panel["buttons"][0]["label"] for panel in with_button[:4]] == [
+        "Recover arm",
+        "Try again",
+        "Try again",
+        "Try again",
+    ]
+    assert "red button on the arm is released" in with_button[1]["message"]
+    assert with_button[2]["message"].startswith("The arm stopped because it touched")
+    assert with_button[3]["message"].startswith("Something is still touching the arm")

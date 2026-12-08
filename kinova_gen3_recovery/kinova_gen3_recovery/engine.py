@@ -11,13 +11,17 @@ from enum import Enum
 from typing import Callable, Protocol
 
 from .health import (
+    MOTION_STOPPED_ID,
     ArmHealth,
     Case,
     classify,
+    motion_unknown_panel,
     panel_for,
     step_panel,
     still_pressing,
 )
+
+_WRITE_FAILED = "The arm's status could not be saved. Tap Done to try again."
 
 
 class Outcome(Enum):
@@ -32,6 +36,13 @@ class Call(Protocol):
     def result(self) -> tuple[bool, str]: ...
 
 
+class HomeCall(Call, Protocol):
+    """A home move in flight. `done()` turns true once the server rejected it
+    or reported its result, which a server that went away never does."""
+
+    def accepted(self) -> bool: ...
+
+
 class Ports(Protocol):
     def health(self) -> ArmHealth: ...
     def show(self, panel: dict) -> None: ...
@@ -40,19 +51,20 @@ class Ports(Protocol):
     def clear_faults(self) -> Call: ...
     def recover_joint_limits(self) -> Call: ...
     def set_gripper(self, closed: bool) -> str: ...
-    def go_home(self, *, hold_level: bool) -> Call: ...
+    def go_home(self, *, hold_level: bool) -> HomeCall: ...
     def cancel_home(self) -> None: ...
     def progress(self, phase: str, pct: float, message: str) -> None: ...
-    def write_arm_normal(self) -> None: ...
+    def write_arm_normal(self) -> bool: ...
     def now(self) -> float: ...
     def sleep(self, s: float) -> None: ...
 
 
 class RecoveryEngine:
     """One `run()` per execute goal. Ends with SUCCESS on Done once the arm has read
-    healthy for `healthy_hold_s` (after writing system_status.arm normal), or
+    healthy for `healthy_hold_s` and system_status.arm was written normal, or
     CANCELLED when `cancelled()` turns true. Never fails on its own: a failed
-    step leaves the case's panel up with "Try again"."""
+    step leaves the case's panel up with "Try again", and a failed write leaves
+    Done up."""
 
     def __init__(
         self,
@@ -61,6 +73,8 @@ class RecoveryEngine:
         poll_period_s: float = 0.25,
         healthy_hold_s: float = 2.0,
         step_timeout_s: float = 60.0,
+        home_accept_timeout_s: float = 10.0,
+        home_stop_timeout_s: float = 10.0,
     ):
         self._p = ports
         self._progress_period_s = progress_period_s
@@ -70,8 +84,13 @@ class RecoveryEngine:
         # joint that is out. Holding HEALTHY a couple of ticks rules that out.
         self._healthy_hold_s = healthy_hold_s
         # The driver bounds /clear_faults (10 s) and /recover_joint_limits (30 s);
-        # this only catches a node that died mid-call.
+        # this only catches a node that died mid-call. A home move still
+        # running by then is cancelled.
         self._step_timeout_s = step_timeout_s
+        # A home goal the server has not accepted by then is cancelled, and a
+        # cancelled one that has not settled by then is of unknown motion.
+        self._home_accept_timeout_s = home_accept_timeout_s
+        self._home_stop_timeout_s = home_stop_timeout_s
 
     def run(self, cancelled: Callable[[], bool]) -> Outcome:
         p = self._p
@@ -82,11 +101,35 @@ class RecoveryEngine:
         healthy_since = None
         notice = ""
         notice_case = None
+        unsettled = None  # (call, why): a home move that never confirmed its end
         while True:
             if cancelled():
                 return self._cancel(shown)
             h = p.health()
             case = classify(h)
+            if unsettled is not None:
+                # Nothing else is offered meanwhile: a second command could
+                # overlap a move that is still running.
+                healthy_since = None
+                call, why = unsettled
+                if call.done():
+                    unsettled = None
+                    notice, notice_case = call.result()[1], case
+                    continue
+                panel = motion_unknown_panel(why)
+                if panel != shown:
+                    p.show(panel)
+                    shown = panel
+                self._tick("motion_unknown", panel["message"])
+                button = p.poll_button()
+                if button is None:
+                    p.sleep(self._poll_period_s)
+                    continue
+                shown = None
+                if button == MOTION_STOPPED_ID:
+                    unsettled = None
+                    notice = ""
+                continue
             if case is Case.HEALTHY:
                 if healthy_since is None:
                     healthy_since = p.now()
@@ -122,7 +165,9 @@ class RecoveryEngine:
                 healthy_since = None
                 continue
             if button == "done":
-                p.write_arm_normal()
+                if not p.write_arm_normal():
+                    notice, notice_case = _WRITE_FAILED, case
+                    continue
                 p.progress("done", 1.0, "the arm is healthy")
                 return Outcome.SUCCESS
             if button in ("open_gripper", "close_gripper"):
@@ -143,31 +188,15 @@ class RecoveryEngine:
                 if cancelled() or classify(p.health()) is not Case.HEALTHY:
                     healthy_since = None
                     continue
-                try:
-                    call = p.go_home(hold_level=hold_level)
-                    stop_requested = False
-                    start = p.now()
-                    while not call.done():
-                        if cancelled():
-                            return self._cancel(busy)
-                        if not stop_requested and (
-                            classify(p.health()) is not Case.HEALTHY
-                            or p.now() - start >= self._step_timeout_s
-                        ):
-                            p.cancel_home()
-                            stop_requested = True
-                        self._tick(
-                            button,
-                            "Stopping the home move"
-                            if stop_requested
-                            else busy["message"],
-                        )
-                        p.sleep(self._poll_period_s)
-                    _, notice = call.result()
-                finally:
-                    p.cancel_home()
+                call = p.go_home(hold_level=hold_level)
+                why = self._home(call, button, busy["message"], cancelled)
+                if why is None:
+                    return self._cancel(busy)
+                if call.done():
+                    notice, notice_case = call.result()[1], case
+                else:
+                    unsettled = (call, why)
                 healthy_since = None
-                notice_case = case
                 continue
             notice = ""
             tapped = True
@@ -182,6 +211,44 @@ class RecoveryEngine:
             p.show(shown)
             if not self._step(name, cancelled):
                 return self._cancel(shown)
+
+    def _home(self, call: HomeCall, phase: str, moving: str, cancelled) -> str | None:
+        """Waits for a home move, keeping the feedback flowing. Returns None on
+        `cancelled()`, else why it was told to stop ("" if it was not). Every
+        wait is bounded, so the call may still be pending on return: its motion
+        is then unknown."""
+        p = self._p
+        start = p.now()
+        stop_at = None
+        why = ""
+        try:
+            while not call.done():
+                if cancelled():
+                    return None
+                now = p.now()
+                if stop_at is None:
+                    if classify(p.health()) is not Case.HEALTHY:
+                        why = "The home move was interrupted by a problem with the arm."
+                    elif (
+                        not call.accepted()
+                        and now - start >= self._home_accept_timeout_s
+                    ):
+                        why = "The home move was not accepted in time."
+                    elif now - start >= self._step_timeout_s:
+                        why = "The home move did not finish in time."
+                    if why:
+                        p.cancel_home()
+                        stop_at = now
+                elif now - stop_at >= self._home_stop_timeout_s:
+                    return why
+                self._tick(phase, "Stopping the home move" if why else moving)
+                p.sleep(self._poll_period_s)
+            return why
+        finally:
+            # On every way out, and before the caller touches the panel: taking
+            # a panel down can block for seconds, and the arm must be told to
+            # stop first. Asking again, or after the move ended, does nothing.
+            p.cancel_home()
 
     def _step(self, name: str, cancelled) -> bool:
         """Runs /<name>, keeping the feedback flowing, until it replies or times

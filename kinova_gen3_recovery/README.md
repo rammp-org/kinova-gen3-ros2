@@ -10,6 +10,7 @@ bridge, and runs one step each time the user taps it:
 | ----------------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Arm unreachable                           | "Waiting for the arm", no button                                | (nothing; it keeps polling)                                                                                 |
 | Contact stop                              | "Recover arm"                                                   | `/clear_faults`, unless a live residual still reaches its threshold ("Something is still touching the arm") |
+| Contact stop with a link fault            | Asks to check for contact and the red button, "Recover arm"     | `/clear_faults` (one call clears both)                                                                      |
 | Arm fault, taken over, connection dropped | "Recover arm"                                                   | `/clear_faults`                                                                                             |
 | Fault persists after a clear              | "Check that the red button on the arm is released", "Try again" | `/clear_faults`                                                                                             |
 | Joint past its limit                      | "Recover arm"                                                   | `/recover_joint_limits`                                                                                     |
@@ -18,14 +19,48 @@ bridge, and runs one step each time the user taps it:
 After each step it reads the health again, so a clear that leaves a joint out
 of limits is followed by a joint-limit recovery on the next tap. When a joint is out of limits, Open gripper and Close gripper are also available.
 
+The contact observer only runs while the link is `running`. With a contact
+stop and a link fault together (`Contact detection` ERROR, `Arm link` ERROR),
+`residual_nm` is frozen at the end of the last run, so the engine does not read
+it as "still touching": that would refuse the clear forever. It asks the
+operator to check instead and clears on the tap. A fault that persists keeps
+the same panel as "Try again". Once the link runs again, a contact that is
+still there trips the stop again, and from then on the live residual decides
+as in the plain contact stop row. While the link is `connecting` the case is
+"Arm unreachable", latched contact or not.
+
 After two healthy seconds the panel offers **Open gripper**, **Close gripper**,
 **GO HOME**, **GO HOME LEVEL** and **Done**. The gripper buttons publish one tokened setpoint on
 `/setpoint/gripper`. Both home buttons request the configured `home` preset through
 `/go_to_preset` with the execute goal's token. GO HOME uses `HOLD_NONE` to
 reach the stored joint positions. GO HOME LEVEL uses `HOLD_LEVEL` to preserve
-the tool’s starting tilt. The panel displays the result of the selected move. A new
-fault or hibernation requests cancellation of an active home move. Done writes
-`system_status.arm` back to `normal` and returns SUCCESS.
+the tool’s starting tilt. The panel displays the result of the selected move.
+Done writes `system_status.arm` back to `normal` and returns SUCCESS only once
+the orchestrator has confirmed the write. If the write fails, the panel stays
+up with "The arm's status could not be saved" and Done can be tapped again.
+
+### Home moves that do not end cleanly
+
+A new fault, hibernation or a cancelled execute goal requests cancellation of
+an active home move. On hibernation or cancel the request goes out before the
+panel is taken down, which can block on the UI bridge for seconds.
+
+Every stage of a home move is bounded, so a `/go_to_preset` server that goes
+away cannot leave the engine waiting:
+
+| Stage                                      | Bound | Then             |
+| ------------------------------------------ | ----- | ---------------- |
+| The server accepts the goal                | 10 s  | cancel requested |
+| The move finishes                          | 60 s  | cancel requested |
+| A cancelled move reports that it has ended | 10 s  | the panel below  |
+
+A cancel requested before the goal was accepted still reaches it if the server
+accepts it late. When a cancelled move never reports its end, the engine does
+not know whether the arm is moving. It then shows "the arm may still be
+moving" with one button, **Arm has stopped**, and offers no gripper, home or
+Done command, so nothing can overlap a move that is still running. The panel
+goes away when the move reports its result after all, or when the operator
+taps the button. The feedback phase is `motion_unknown` meanwhile.
 
 ## Run
 
@@ -61,4 +96,8 @@ uv run --with pytest pytest kinova_gen3_recovery/test -q   # from the repo root
 colcon test --packages-select kinova_gen3_recovery          # in a workspace
 ```
 
-`node.py` is the rclpy wiring and is not covered by these tests.
+`test/test_node.py` and `test/test_home_goal.py` cover `node.py`'s home call
+and world-state write with fake futures. They import `node.py`, so they need
+rclpy and the RAMMP interfaces and are skipped where those are missing (the
+`uv run` line above); `colcon test` runs them. The rest of `node.py` is rclpy
+wiring and is not covered.

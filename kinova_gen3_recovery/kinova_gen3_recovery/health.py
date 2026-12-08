@@ -15,6 +15,7 @@ OK, WARN, ERROR, STALE = 0, 1, 2, 3
 LINK, CONTACT, LIMITS = "Arm link", "Contact detection", "Joint limits"
 
 BUTTON_ID = "recover"
+MOTION_STOPPED_ID = "motion_stopped"
 TITLE = "Arm recovery"
 
 
@@ -57,6 +58,7 @@ def health_from_diagnostics(statuses: list[dict]) -> ArmHealth:
 class Case(Enum):
     # In the design's table order: the first one that is true wins.
     UNREACHABLE = "unreachable"
+    CONTACT_AND_FAULT = "contact_and_fault"
     CONTACT_STOP = "contact_stop"
     ARM_FAULT = "arm_fault"
     FAULT_PERSISTS = "fault_persists"
@@ -81,7 +83,10 @@ def classify(h: ArmHealth) -> Case:
     if h.link.level == STALE or h.link.values.get("link_state") == "connecting":
         return Case.UNREACHABLE
     if h.contact.level == ERROR:
-        return Case.CONTACT_STOP
+        # The contact observer only runs while the link does. With the link
+        # faulted its reading is frozen at the end of the last run, so this is
+        # not a contact stop whose residual can be trusted.
+        return Case.CONTACT_STOP if h.link.level == OK else Case.CONTACT_AND_FAULT
     if h.link.level != OK:
         reason = h.link.values.get("reason") or h.link.message
         for prefix, case in _FAULT_REASONS:
@@ -104,8 +109,9 @@ def _joint_list(text: str) -> list[float]:
 def still_pressing(h: ArmHealth) -> bool:
     """True when a live residual still reaches its threshold on some joint.
     Missing or unreadable values count as not pressing: the clear is then
-    tried, and a real contact trips the stop again."""
-    if h.contact is None:
+    tried, and a real contact trips the stop again. So does a residual read
+    while the link is not running: it is frozen, not live."""
+    if h.contact is None or h.link is None or h.link.level != OK:
         return False
     try:
         r = _joint_list(h.contact.values["residual_nm"])
@@ -118,6 +124,10 @@ def still_pressing(h: ArmHealth) -> bool:
 _MESSAGES = {
     Case.HEALTHY: "The arm is ready.",
     Case.UNREACHABLE: "Waiting for the arm. Check that it is switched on and connected.",
+    Case.CONTACT_AND_FAULT: "The arm stopped because it touched something, and it "
+    "also reports a fault, so it cannot tell whether something is still touching "
+    "it. Move anything touching it out of the way and check that the red button "
+    "on the arm is released first.",
     Case.CONTACT_STOP: "The arm stopped because it touched something. "
     "Move anything touching it out of the way first.",
     Case.ARM_FAULT: "The arm reported a fault and stopped.",
@@ -167,3 +177,19 @@ def panel_for(case: Case, first: bool, still_touching: bool = False) -> dict:
 def step_panel() -> dict:
     """Shown while /clear_faults runs (a tap ends the bridge goal)."""
     return {"title": TITLE, "message": "Clearing the fault.", "buttons": []}
+
+
+def motion_unknown_panel(why: str) -> dict:
+    """Shown when a home move never confirmed that it ended (`why`: what was
+    seen). Its only button is the operator saying the arm is still."""
+    message = (
+        f"{why} It did not confirm that it stopped, so the arm may still be "
+        "moving. Keep clear of it, and use the emergency stop if it must stop "
+        "now. When the arm is still, tap Arm has stopped."
+    )
+    button = {
+        "button_id": MOTION_STOPPED_ID,
+        "label": "Arm has stopped",
+        "style": "normal",
+    }
+    return {"title": TITLE, "message": message, "buttons": [button]}

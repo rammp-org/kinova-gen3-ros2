@@ -75,33 +75,55 @@ class _TriggerCall:
         return (False, "no reply") if r is None else (r.success, r.message)
 
 
+def _outcome(future):
+    """A finished future's result, None if the call failed instead."""
+    try:
+        return future.result()
+    except Exception:
+        return None
+
+
 class _HomeCall:
-    """Track acceptance and execution, including cancellation before acceptance."""
+    """Track acceptance and execution, including cancellation before acceptance.
+
+    Nothing here waits: if the server goes away, the goal or its result never
+    arrives and done() stays false. The engine bounds each stage, and a cancel
+    asked for by then still reaches a goal that is accepted late."""
 
     def __init__(self, future):
         self._goal = future
         self._result = None
         self._cancelled = False
 
+    def _handle(self):
+        return _outcome(self._goal) if self._goal.done() else None
+
+    def accepted(self):
+        handle = self._handle()
+        return handle is not None and handle.accepted
+
     def done(self):
         if not self._goal.done():
             return False
-        handle = self._goal.result()
-        if not handle.accepted:
+        if not self.accepted():
             return True
         if self._result is None:
-            self._result = handle.get_result_async()
+            self._result = self._handle().get_result_async()
         return self._result.done()
 
     def result(self):
         if self._result is None:
             return False, "Home move was rejected."
-        response = self._result.result()
+        response = _outcome(self._result)
+        if response is None:
+            return False, "Home move did not report its result."
         if (
             response.status == GoalStatus.STATUS_SUCCEEDED
             and response.result.error_code == 0
         ):
             return True, "Home move complete."
+        if response.status == GoalStatus.STATUS_CANCELED:
+            return False, response.result.error_string or "Home move stopped."
         return False, response.result.error_string or "Home move did not finish."
 
     def cancel(self):
@@ -110,10 +132,11 @@ class _HomeCall:
         self._cancelled = True
 
         def cancel_accepted(future):
-            handle = future.result()
+            handle = _outcome(future)
             if handle is not None and handle.accepted:
                 handle.cancel_goal_async()
 
+        # Fires for a goal already accepted, else once the server answers.
         self._goal.add_done_callback(cancel_accepted)
 
 
@@ -279,7 +302,7 @@ class _Ports:
         self._node.get_logger().info(f"[arm] {phase}: {message}")
 
     def write_arm_normal(self):
-        self._node.write_arm_normal()
+        return self._node.write_arm_normal()
 
     def now(self):
         return time.monotonic()
@@ -378,7 +401,8 @@ class ArmRecoveryNode(Node):
 
     def write_arm_normal(self):
         """Read-merge-write system_status.arm, like the reference's
-        _RemoteSystemWorldStateProxy (needed until rammp-orchestrator#9)."""
+        _RemoteSystemWorldStateProxy (needed until rammp-orchestrator#9).
+        True only once the orchestrator has confirmed the write."""
         log = self.get_logger()
         if not self._get_ws.wait_for_service(
             timeout_sec=CALL_TIMEOUT_S
@@ -386,21 +410,36 @@ class ArmRecoveryNode(Node):
             log.warning(
                 "world-state services unavailable; system_status.arm not written"
             )
-            return
-        got = _wait(self._get_ws.call_async(GetWorldState.Request()), CALL_TIMEOUT_S)
-        if got is None:
-            log.warning("get_world_state timed out; system_status.arm not written")
-            return
-        snapshot = json.loads(got.snapshot_json or "{}")
-        arm = dict((snapshot.get("system_status") or {}).get("arm", {}))
-        arm.update(state="normal", error_code="", message="")
-        updates = json.dumps({"system_status": {"arm": arm}})
-        wrote = _wait(
-            self._write_ws.call_async(WriteWorldState.Request(updates_json=updates)),
-            CALL_TIMEOUT_S,
-        )
+            return False
+        try:
+            got = _wait(
+                self._get_ws.call_async(GetWorldState.Request()), CALL_TIMEOUT_S
+            )
+            if got is None:
+                log.warning("get_world_state timed out; system_status.arm not written")
+                return False
+            snapshot = json.loads(got.snapshot_json or "{}")
+            arm = dict((snapshot.get("system_status") or {}).get("arm", {}))
+            arm.update(state="normal", error_code="", message="")
+            updates = json.dumps({"system_status": {"arm": arm}})
+            wrote = _wait(
+                self._write_ws.call_async(
+                    WriteWorldState.Request(updates_json=updates)
+                ),
+                CALL_TIMEOUT_S,
+            )
+        except Exception as e:  # a failed call or an unreadable snapshot
+            log.warning(
+                f"world-state update failed ({e}); system_status.arm not written"
+            )
+            return False
         if wrote is None or not wrote.success:
-            log.warning("write_world_state failed; system_status.arm not written")
+            reason = "timed out" if wrote is None else wrote.message
+            log.warning(
+                f"write_world_state failed ({reason}); system_status.arm not written"
+            )
+            return False
+        return True
 
     # -- orchestrator ---------------------------------------------------------
 

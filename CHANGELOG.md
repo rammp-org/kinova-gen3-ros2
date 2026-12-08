@@ -2,14 +2,26 @@
 
 ## Unreleased
 
-## 2.3.0 — 2026-12-07
+## 2.3.0 — 2026-12-08
 
-A minor release. The GoTo actions no longer move an arm that is already at its target,
-and the node puts the contact thresholds back on the default profile when the
-orchestrator publishes `/reset`. No goal, result or service changed. The image builds
-on the same `rammp-base:2.4.0-jp6` and pins the same kinova-gen3-driver v2.0.0 and
-RAMMP-CuRobo v2.1.0 as 2.2.0. A deployment adds `/reset` to the arm node's `subscribes`.
+This release adds arm fault recovery, holds an arm already at its GoTo target, and
+restores the default contact thresholds on `/reset`. It uses the recovery API from
+kinova-gen3-driver #125, RAMMP-CuRobo v2.1.0 and `rammp-base:2.4.0-jp6`.
 
+- `/recover_joint_limits` (`std_srvs/Trigger`, no token) and a `Joint limits`
+  diagnostics task, for driver joint-limit recovery (rammp-deployments#147). The
+  driver refuses goals and stream opens while a joint is past its limit; the node logs
+  the reason on a goal refusal, a GoTo goal that was planning settles INVALID_GOAL
+  with it, and a stream open carries it. The startup jog (first connect, at most
+  0.15 rad) needs no call. Needs the driver with joint-limit recovery. While the
+  driver has not checked the limits on the current run's feedback (the link is down,
+  or just back), the task is STALE with `state` `unchecked` and the service does not
+  report `within limits`.
+- New package `kinova_gen3_recovery`: the `arm_recovery` system engine for the
+  rammp-orchestrator. It reads `/diagnostics`, shows a "Recover arm" button through
+  the UI bridge, and guides the operator through clearing faults and recovering joints outside
+  their limits. Once healthy, the panel offers Open gripper, Close gripper, GO HOME,
+  GO HOME LEVEL and Done. Done finishes after the world-state write succeeds.
 - `go_to_preset`, `go_to_joint_config` and `go_to_ee_pose` no longer move the arm when it
   is already at the target (#98). cuRobo answered such a goal with a trajectory out and
   back; now the planner is skipped and the arm holds where it is when it is at rest and

@@ -207,7 +207,7 @@ With cuRobo running, the panel offers:
 
 Move speed is a fraction of the planner's maximum, 0 to 1 (default 0.3). One move runs at a
 time, each shows its progress and result, and each has **Cancel**. See
-[Planned moves](guide-goto-actions) for how the goals behave.
+[Planned moves](guide-goto-actions.md) for how the goals behave.
 
 ## Live data
 

@@ -34,8 +34,9 @@ repositories:
     # https, not ssh: docker/Dockerfile vcs-imports this with no key in the
     # image. The core repo is public, so an anonymous clone works.
     url: https://github.com/rammp-org/kinova-gen3-driver.git
-    # Driver #125 provides current-run joint-limit status and recovery.
-    version: v2.1.0
+    # Driver v2.2.0: sampler thread at SCHED_FIFO (rammp-deployments#280), on
+    # top of v2.1.0's current-run joint-limit status and recovery (#125).
+    version: v2.2.0
   RAMMP-CuRobo:
     type: git
     url: https://github.com/rammp-org/RAMMP-CuRobo.git

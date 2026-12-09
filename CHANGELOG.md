@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 2.3.1 — 2026-12-09
+
+This release moves the driver pin to kinova-gen3-driver v2.2.0. The driver now runs its
+trajectory sampler thread at `SCHED_FIFO` 5, which removes the rough arm motion on a
+loaded host (rammp-deployments#280). On snorlax with six cameras running, stalls over
+5 ms went from 4.0 per second of motion to none. No ROS interface changes.
+
+- The arm log prints `Supervisor: sampler thread SCHED_FIFO 5` at start. With no
+  `rtprio` grant it prints why the thread stays normal, and the node runs as before.
+
 ## 2.3.0 — 2026-12-08
 
 This release adds arm fault recovery, holds an arm already at its GoTo target, and

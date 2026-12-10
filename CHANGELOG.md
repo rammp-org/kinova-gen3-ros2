@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 2.3.2 — 2026-12-10
+
+This release moves the RAMMP-CuRobo pin to v2.2.0, so the image builds the same
+`rammp_curobo_interfaces` the planner serves. No behaviour change: this node does not
+send the new `seed_traj` field, and every goal plans as before.
+
 - `kinova_gen3.repos` pins RAMMP-CuRobo `v2.2.0` (was `v2.1.0`), so this image builds
   the same `rammp_curobo_interfaces` the planner serves. Its `PlanToPose` and
   `PlanToJoints` append `seed_traj` (RAMMP-CuRobo#89), which this node does not send:

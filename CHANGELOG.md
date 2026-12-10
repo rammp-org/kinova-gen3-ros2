@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `kinova_gen3.repos` pins RAMMP-CuRobo `v2.2.0` (was `v2.1.0`), so this image builds
+  the same `rammp_curobo_interfaces` the planner serves. Its `PlanToPose` and
+  `PlanToJoints` append `seed_traj` (RAMMP-CuRobo#89), which this node does not send:
+  every goal plans as before.
+  *Do:* nothing.
+
 ## 2.3.1 — 2026-12-09
 
 This release moves the driver pin to kinova-gen3-driver v2.2.0. The driver now runs its
